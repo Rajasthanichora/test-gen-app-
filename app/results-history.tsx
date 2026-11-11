@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Results & History Screen
  * Performance Analytics for current section with real data
  * React Native / Expo SDK 56
@@ -13,22 +13,20 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { File, Paths, EncodingType } from 'expo-file-system';
 import { shareAsync, isAvailableAsync } from 'expo-sharing';
-import { useTheme } from '../lib/theme';
+import { useTheme, Spacing, FontSize, BorderRadius } from '../lib/theme';
+import { confirmAction } from '../lib/confirm';
+import { pct } from '../lib/utils';
 import { initializeData, getAllSections, getSection, getSectionStats, renameTestResult, deleteTestResult } from '../lib/section-store';
 import { TestResult } from '../lib/types';
 import { persistLog } from '../lib/logs';
 import { WebView } from 'react-native-webview';
-
-// --- Design Constants ---
-const Spacing = { xs: 4, sm: 8, md: 12, lg: 16, xl: 20, xxl: 24, xxxl: 32 };
-const FontSize = { xs: 10, sm: 12, md: 14, lg: 16, xl: 18, xxl: 22, xxxl: 28 };
-const BorderRadius = { xs: 4, sm: 6, md: 8, lg: 12, xl: 16, xxl: 20, xxxl: 24, full: 999 };
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function ResultsHistoryScreen() {
   const router = useRouter();
-  const { isDark, colors: themeColors } = useTheme();
+  const { colors: themeColors } = useTheme();
+  const insets = useSafeAreaInsets();
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterTab, setFilterTab] = useState<'all' | 'incorrect' | 'flagged'>('all');
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<TestResult[]>([]);
   const [sectionName, setSectionName] = useState('');
@@ -38,21 +36,7 @@ export default function ResultsHistoryScreen() {
   const [showReport, setShowReport] = useState(false);
   const [reportName, setReportName] = useState('');
 
-  // Use HTML design colors for light mode
-  const C = isDark ? themeColors : {
-    background: '#F8FAFC',
-    foreground: '#0F172A',
-    primary: '#4F46E5',
-    primaryForeground: '#FFFFFF',
-    muted: '#F1F5F9',
-    mutedForeground: '#64748B',
-    card: '#FFFFFF',
-    cardForeground: '#0F172A',
-    border: '#E2E8F0',
-    destructive: '#F43F5E',
-    success: '#10B981',
-    warning: '#F59E0B',
-  } as any;
+  const C = themeColors;
 
   useEffect(() => {
     (async () => {
@@ -80,14 +64,14 @@ export default function ResultsHistoryScreen() {
 
   const totalTests = testResults.length;
   const avgScore = totalTests > 0
-    ? Math.round(testResults.reduce((s, r) => s + (r.score / r.totalQuestions) * 100, 0) / totalTests)
+    ? Math.round(testResults.reduce((s, r) => s + pct(r.score, r.totalQuestions), 0) / totalTests)
     : 0;
   const totalQuestionsTracked = testResults.reduce((s, r) => s + r.totalQuestions, 0);
   const totalAttempts = testResults.reduce((s, r) => s + r.totalQuestions, 0);
   const totalCorrect = testResults.reduce((s, r) => s + r.score, 0);
 
   const getScoreColor = (pct: number) => {
-    if (pct >= 80) return '#10B981';
+    if (pct >= 80) return C.success;
     if (pct >= 60) return C.primary;
     if (pct >= 40) return C.warning;
     return C.destructive;
@@ -101,15 +85,6 @@ export default function ResultsHistoryScreen() {
     } catch { return dateStr; }
   };
 
-  const getGradeLabel = (pct: number) => {
-    if (pct >= 90) return 'Excellent';
-    if (pct >= 80) return 'Great';
-    if (pct >= 60) return 'Good';
-    if (pct >= 40) return 'Fair';
-    return 'Needs Work';
-  };
-
-
   // Log helper
   const logAction = (text: string, color?: string) => {
     persistLog('results-history', text, color);
@@ -118,23 +93,17 @@ export default function ResultsHistoryScreen() {
     if (!activeSectionId) return;
     await renameTestResult(activeSectionId, testId, newName);
     setEditingId(null);
-                                <Ionicons name="close" size={16} color="#64748B" />
-    logAction('Test renamed: ' + newName, '#10B981');
+    logAction('Test renamed: ' + newName, C.success);
   };
 
 
   const handleDeleteTest = (testId: string) => {
-    Alert.alert('Delete Test?', 'This will permanently remove this test result.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete', style: 'destructive', onPress: async () => {
-          if (!activeSectionId) return;
-          await deleteTestResult(activeSectionId, testId);
-          loadSectionData();
-          logAction('Test deleted from history.', '#F43F5E');
-        },
-      },
-    ]);
+    confirmAction('Delete Test?', 'This will permanently remove this test result.', async () => {
+      if (!activeSectionId) return;
+      await deleteTestResult(activeSectionId, testId);
+      loadSectionData();
+      logAction('Test deleted from history.', C.destructive);
+    }, 'Delete');
   };
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -143,10 +112,10 @@ export default function ResultsHistoryScreen() {
       setReportHtml(test.scoreReport);
       setReportName(test.name);
       setShowReport(true);
-      logAction("Score report opened: " + test.name, "#6366F1");
+      logAction("Score report opened: " + test.name, C.primary);
     } else {
       Alert.alert("No Report", "This test does not have a saved score report.");
-      logAction("Score report missing: " + test.name, "#F59E0B");
+      logAction("Score report missing: " + test.name, C.warning);
     }
   };
 
@@ -171,11 +140,11 @@ export default function ResultsHistoryScreen() {
           title: "Axam Score Report - " + reportName,
         });
       }
-      logAction("Score report shared: " + reportName, "#10B981");
+      logAction("Score report shared: " + reportName, C.success);
     } catch (err: any) {
       const msg = err?.message || "Failed to share report";
       Alert.alert("Share Error", msg);
-      logAction("Score report share failed: " + reportName, "#F43F5E");
+      logAction("Score report share failed: " + reportName, C.destructive);
     }
   };
 
@@ -198,20 +167,6 @@ export default function ResultsHistoryScreen() {
     }
   };
 
-  const score = avgScore;
-
-  const getScoreBadgeStyle = (color: 'emerald' | 'amber' | 'rose') => {
-    if (color === 'emerald') return { bg: '#ECFDF5', border: '#A7F3D0', text: '#059669' };
-    if (color === 'amber') return { bg: '#FFFBEB', border: '#FDE68A', text: '#D97706' };
-    return { bg: '#FFF1F2', border: '#FECDD3', text: '#E11D48' };
-  };
-
-  const getHistoryRowScoreColor = (pct: number): 'emerald' | 'amber' | 'rose' => {
-    if (pct >= 80) return 'emerald';
-    if (pct >= 60) return 'amber';
-    return 'rose';
-  };
-
   const filteredResults = searchQuery
     ? testResults.filter(r =>
         r.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -222,12 +177,12 @@ export default function ResultsHistoryScreen() {
   const handleShareReport = useCallback(async () => {
     try {
       const summary = testResults.map((r, i) =>
-        `Test ${i + 1}: "${r.name}" - ${r.score}/${r.totalQuestions} (${Math.round((r.score / r.totalQuestions) * 100)}%)`
+        `Test ${i + 1}: "${r.name}" - ${r.score}/${r.totalQuestions} (${pct(r.score, r.totalQuestions)}%)`
       ).join('\n');
       await Share.share({
         message: `Axam Report for "${sectionName}"\n\nAverage Score: ${avgScore}%\nTotal Tests: ${totalTests}\n\n${summary}`,
       });
-      logAction('Test history shared for section: ' + sectionName, '#10B981');
+      logAction('Test history shared for section: ' + sectionName, C.success);
     } catch {
       // User cancelled share
     }
@@ -236,9 +191,9 @@ export default function ResultsHistoryScreen() {
   return (
     <View style={[s.container, { backgroundColor: C.background }]}>
       {/* HEADER */}
-      <View style={[s.header, { backgroundColor: C.card + 'CC', borderBottomColor: C.border }]}>
+      <View style={[s.header, { backgroundColor: C.card + 'CC', borderBottomColor: C.border, paddingTop: insets.top + Spacing.md }]}>
         <View style={s.headerLeft}>
-          <TouchableOpacity onPress={() => router.back()} style={s.backBtn}>
+          <TouchableOpacity onPress={() => router.back()} style={s.backBtn} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
             <Ionicons name="arrow-back" size={22} color={C.foreground} />
           </TouchableOpacity>
           <View>
@@ -250,12 +205,12 @@ export default function ResultsHistoryScreen() {
         </View>
         <View style={s.headerActions}>
           <TouchableOpacity style={[s.btnOutline, { borderColor: C.border }]} onPress={handleShareReport}>
-            <Ionicons name="share-outline" size={14} color={'#64748B'} />
-            <Text style={[s.btnOutlineText, { color: '#64748B' }]}>  Share</Text>
+            <Ionicons name="share-outline" size={14} color={C.mutedForeground} />
+            <Text style={[s.btnOutlineText, { color: C.mutedForeground }]}>  Share</Text>
           </TouchableOpacity>
           <TouchableOpacity style={[s.btnPrimary, { backgroundColor: C.primary }]} onPress={() => router.back()}>
-            <Ionicons name="arrow-back" size={14} color={'#FFFFFF'} />
-            <Text style={[s.btnPrimaryText, { color: '#FFFFFF' }]}>  Back</Text>
+            <Ionicons name="arrow-back" size={14} color={C.primaryForeground} />
+            <Text style={[s.btnPrimaryText, { color: C.primaryForeground }]}>  Back</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -283,7 +238,7 @@ export default function ResultsHistoryScreen() {
             <Text style={[s.radialTitle, { color: C.foreground }]}>
               {avgScore >= 80 ? 'Excellent Performance!' : avgScore >= 60 ? 'Good Progress!' : 'Keep Practicing!'}
             </Text>
-            <Text style={[s.radialDesc, { color: '#64748B' }]}>
+            <Text style={[s.radialDesc, { color: C.mutedForeground }]}>
               {totalTests > 0
                 ? `Across ${totalTests} test${totalTests !== 1 ? 's' : ''} in "${sectionName}"`
                 : 'Complete your first test to see performance analytics.'}
@@ -294,58 +249,58 @@ export default function ResultsHistoryScreen() {
           <View style={s.quickStatsGrid}>
             <View style={[s.statCard, { backgroundColor: C.card, borderColor: C.border }]}>
               <View style={s.statTop}>
-                <View style={[s.statIcon, { backgroundColor: '#ECFDF5' }]}>
-                  <Ionicons name="checkmark-circle" size={22} color="#059669" />
+                <View style={[s.statIcon, { backgroundColor: C.success + '12' }]}>
+                  <Ionicons name="checkmark-circle" size={22} color={C.success} />
                 </View>
               </View>
               <Text style={[s.statValue, { color: C.foreground }]}>{totalCorrect} / {totalAttempts}</Text>
-              <Text style={[s.statLabel, { color: '#64748B' }]}>Correct Answers</Text>
+              <Text style={[s.statLabel, { color: C.mutedForeground }]}>Correct Answers</Text>
             </View>
 
             <View style={[s.statCard, { backgroundColor: C.card, borderColor: C.border }]}>
               <View style={s.statTop}>
-                <View style={[s.statIcon, { backgroundColor: '#EEF2FF' }]}>
+                <View style={[s.statIcon, { backgroundColor: C.primary + '12' }]}>
                   <Ionicons name="bar-chart-outline" size={22} color={C.primary} />
                 </View>
               </View>
               <Text style={[s.statValue, { color: C.foreground }]}>{totalQuestionsTracked}</Text>
-              <Text style={[s.statLabel, { color: '#64748B' }]}>Questions Tracked</Text>
+              <Text style={[s.statLabel, { color: C.mutedForeground }]}>Questions Tracked</Text>
             </View>
 
             <View style={[s.statCard, { backgroundColor: C.card, borderColor: C.border }]}>
               <View style={s.statTop}>
-                <View style={[s.statIcon, { backgroundColor: '#FFFBEB' }]}>
-                  <Ionicons name="layers-outline" size={22} color="#D97706" />
+                <View style={[s.statIcon, { backgroundColor: C.warning + '12' }]}>
+                  <Ionicons name="layers-outline" size={22} color={C.warning} />
                 </View>
               </View>
               <Text style={[s.statValue, { color: C.foreground }]}>{totalTests}</Text>
-              <Text style={[s.statLabel, { color: '#64748B' }]}>Total Tests</Text>
+              <Text style={[s.statLabel, { color: C.mutedForeground }]}>Total Tests</Text>
             </View>
 
             <View style={[s.statCard, { backgroundColor: C.card, borderColor: C.border }]}>
               <View style={s.statTop}>
-                <View style={[s.statIcon, { backgroundColor: '#F8FAFC' }]}>
-                  <Ionicons name="trophy-outline" size={22} color={'#94A3B8'} />
+                <View style={[s.statIcon, { backgroundColor: C.muted }]}>
+                  <Ionicons name="trophy-outline" size={22} color={C.mutedForeground} />
                 </View>
               </View>
               <Text style={[s.statValue, { color: C.foreground }]}>
                 {avgScore >= 90 ? 'Gold' : avgScore >= 70 ? 'Silver' : avgScore >= 50 ? 'Bronze' : 'Starter'}
               </Text>
-              <Text style={[s.statLabel, { color: '#64748B' }]}>Badge Tier</Text>
+              <Text style={[s.statLabel, { color: C.mutedForeground }]}>Badge Tier</Text>
             </View>
           </View>
         </View>
 
         {/* --- ATTEMPT HISTORY --- */}
-        <View style={s.historyOuter}>
+        <View style={[s.historyOuter, { borderTopColor: C.border }]}>
           <View style={s.historyHeader}>
             <Text style={[s.historyTitle, { color: C.foreground }]}>Test History</Text>
             <View style={[s.searchBox, { backgroundColor: C.card, borderColor: C.border }]}>
-              <Ionicons name="search-outline" size={16} color={'#94A3B8'} />
+              <Ionicons name="search-outline" size={16} color={C.mutedForeground} />
               <TextInput
                 style={[s.searchInput, { color: C.foreground }]}
                 placeholder="Search past sessions..."
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={C.mutedForeground}
                 value={searchQuery}
                 onChangeText={setSearchQuery}
               />
@@ -363,10 +318,10 @@ export default function ResultsHistoryScreen() {
           ) : (
             <View style={{ gap: 12 }}>
               {filteredResults.map((result, i) => {
-                const pct = Math.round((result.score / result.totalQuestions) * 100);
-                const scoreColor = getScoreColor(pct);
-                const scoreBg = scoreColor === '#10B981' ? '#ECFDF5' : scoreColor === C.primary ? '#EEF2FF' : scoreColor === C.warning ? '#FFFBEB' : '#FFF1F2';
-                const scoreBorder = scoreColor === '#10B981' ? '#A7F3D0' : scoreColor === C.primary ? '#C7D2FE' : scoreColor === C.warning ? '#FDE68A' : '#FECDD3';
+                const rowPct = pct(result.score, result.totalQuestions);
+                const scoreColor = getScoreColor(rowPct);
+                const scoreBg = scoreColor === C.success ? C.success + '12' : scoreColor === C.primary ? C.primary + '12' : scoreColor === C.warning ? C.warning + '12' : C.destructive + '12';
+                const scoreBorder = scoreColor === C.success ? C.success + '30' : scoreColor === C.primary ? C.primary + '30' : scoreColor === C.warning ? C.warning + '30' : C.destructive + '30';
                 return (
                   <View key={result.id} style={[s.tableCard, { backgroundColor: C.card, borderColor: C.border }]}>
                     <View style={{ padding: Spacing.md, gap: Spacing.sm }}>
@@ -384,14 +339,14 @@ export default function ResultsHistoryScreen() {
                                   if (editName.trim()) { handleRenameTest(result.id, editName.trim()); }
                                 }}
                               />
-                              <TouchableOpacity onPress={() => setEditingId(null)}>
-                                <Ionicons name="close" size={16} color="#64748B" />
+                              <TouchableOpacity onPress={() => setEditingId(null)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                                <Ionicons name="close" size={16} color={C.mutedForeground} />
                               </TouchableOpacity>
                             </View>
                           ) : (
                             <>
                               <Text style={[s.tdNameText, { color: C.foreground }]} numberOfLines={2}>{result.name}</Text>
-                              <Text style={s.tdSubText}>{result.totalQuestions} Items • {result.config.language}</Text>
+                              <Text style={[s.tdSubText, { color: C.mutedForeground }]}>{result.totalQuestions} Items • {result.config.language}</Text>
                             </>
                           )}
                         </View>
@@ -400,10 +355,10 @@ export default function ResultsHistoryScreen() {
                       {/* Stats Row - mobile responsive with wrap */}
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, flexWrap: 'wrap' }}>
                         <View style={[s.scoreBadge, { backgroundColor: scoreBg, borderColor: scoreBorder }]}>
-                          <Text style={[s.scoreBadgeText, { color: scoreColor }]}>{pct}%</Text>
+                          <Text style={[s.scoreBadgeText, { color: scoreColor }]}>{rowPct}%</Text>
                         </View>
-                        <Text style={{ fontSize: 11, color: '#64748B' }}>{formatDate(result.date)}</Text>
-                        <Text style={{ fontSize: 10, fontWeight: '600', color: '#94A3B8', textTransform: 'uppercase' }}>{result.config.difficulty}</Text>
+                        <Text style={{ fontSize: 11, color: C.mutedForeground }}>{formatDate(result.date)}</Text>
+                        <Text style={{ fontSize: 10, fontWeight: '600', color: C.mutedForeground, textTransform: 'uppercase' }}>{result.config.difficulty}</Text>
                       </View>
 
                       {/* Action Buttons - always visible, scrollable row on small screens */}
@@ -411,24 +366,28 @@ export default function ResultsHistoryScreen() {
                         {editingId !== result.id && (
                           <>
                             <TouchableOpacity style={[s.actionBtnSmall, { borderColor: C.border }]}
+                              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                               onPress={() => { setEditingId(result.id); setEditName(result.name); }}>
-                              <Ionicons name="pencil-outline" size={12} color="#94A3B8" />
-                              <Text style={{ fontSize: 10, color: '#94A3B8', marginLeft: 3 }}>Rename</Text>
+                              <Ionicons name="pencil-outline" size={12} color={C.mutedForeground} />
+                              <Text style={{ fontSize: 10, color: C.mutedForeground, marginLeft: 3 }}>Rename</Text>
                             </TouchableOpacity>
                             <TouchableOpacity style={[s.actionBtnSmall, { backgroundColor: C.primary, borderColor: C.primary }]}
+                              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                               onPress={() => handleRetakeTest(result)}>
-                              <Ionicons name="refresh" size={12} color="#FFFFFF" />
-                              <Text style={{ fontSize: 10, color: '#FFFFFF', marginLeft: 3 }}>Retake</Text>
+                              <Ionicons name="refresh" size={12} color={C.primaryForeground} />
+                              <Text style={{ fontSize: 10, color: C.primaryForeground, marginLeft: 3 }}>Retake</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity style={[s.actionBtnSmall, { borderColor: '#C7D2FE' }]}
+                            <TouchableOpacity style={[s.actionBtnSmall, { borderColor: C.primary + '30' }]}
+                              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                               onPress={() => handleOpenReport(result)}>
-                              <Ionicons name="document-text-outline" size={12} color="#6366F1" />
-                              <Text style={{ fontSize: 10, color: '#6366F1', marginLeft: 3 }}>Report</Text>
+                              <Ionicons name="document-text-outline" size={12} color={C.primary} />
+                              <Text style={{ fontSize: 10, color: C.primary, marginLeft: 3 }}>Report</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity style={[s.actionBtnSmall, { borderColor: '#FECDD3' }]}
+                            <TouchableOpacity style={[s.actionBtnSmall, { borderColor: C.destructive + '30' }]}
+                              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                               onPress={() => handleDeleteTest(result.id)}>
-                              <Ionicons name="trash-outline" size={12} color="#F43F5E" />
-                              <Text style={{ fontSize: 10, color: '#F43F5E', marginLeft: 3 }}>Delete</Text>
+                              <Ionicons name="trash-outline" size={12} color={C.destructive} />
+                              <Text style={{ fontSize: 10, color: C.destructive, marginLeft: 3 }}>Delete</Text>
                             </TouchableOpacity>
                           </>
                         )}
@@ -443,28 +402,29 @@ export default function ResultsHistoryScreen() {
 
         {/* Status message */}
         {statusMsg && (
-          <View style={{ padding: Spacing.md, backgroundColor: '#EEF2FF', borderRadius: BorderRadius.md, borderWidth: 1, borderColor: '#C7D2FE' }}>
-            <Text style={{ fontSize: FontSize.sm, color: '#4F46E5', fontWeight: '600' }}>{statusMsg}</Text>
+          <View style={{ padding: Spacing.md, backgroundColor: C.primary + '12', borderRadius: BorderRadius.md, borderWidth: 1, borderColor: C.primary + '30' }}>
+            <Text style={{ fontSize: FontSize.sm, color: C.primary, fontWeight: '600' }}>{statusMsg}</Text>
           </View>
         )}
 
         {/* Bottom spacing */}
         <View style={{ height: 40 }} />
-      
-      {/* Report Modal - renders full HTML report via WebView */}
+      </ScrollView>
+
+      {/* Report Modal - renders full HTML report via WebView (sibling of ScrollView, not nested) */}
       <Modal visible={showReport} animationType="slide" transparent={false}>
         <View style={{ flex: 1, backgroundColor: C.background }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: C.border, backgroundColor: C.card }}>
-            <TouchableOpacity onPress={() => setShowReport(false)} style={{ padding: 4 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: C.border, backgroundColor: C.card, paddingTop: insets.top + 12 }}>
+            <TouchableOpacity onPress={() => setShowReport(false)} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
               <Ionicons name="close" size={24} color={C.foreground} />
             </TouchableOpacity>
             <Text style={{ fontSize: 16, fontWeight: '700', color: C.foreground, flex: 1, textAlign: 'center' }} numberOfLines={1}>{reportName}</Text>
             {reportHtml ? (
-              <TouchableOpacity onPress={handleShareHtmlReport} style={{ padding: 8 }}>
+              <TouchableOpacity onPress={handleShareHtmlReport} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
                 <Ionicons name="share-outline" size={22} color={C.primary} />
               </TouchableOpacity>
             ) : (
-              <View style={{ width: 38 }} />
+              <View style={{ width: 44 }} />
             )}
           </View>
           {reportHtml ? (
@@ -482,7 +442,6 @@ export default function ResultsHistoryScreen() {
           )}
         </View>
       </Modal>
-</ScrollView>
     </View>
   );
 }
@@ -580,7 +539,7 @@ const s = StyleSheet.create({
     letterSpacing: 1, marginTop: 4,
     textTransform: 'uppercase',
   },
-  historyOuter: { gap: 24, paddingTop: 40, borderTopWidth: 1, borderTopColor: '#E2E8F0' },
+  historyOuter: { gap: 24, paddingTop: 40, borderTopWidth: 1 },
   historyHeader: {
     flexDirection: 'column',
     alignItems: 'stretch',
@@ -626,7 +585,7 @@ const s = StyleSheet.create({
   td: {},
   tdName: { flex: 2.5, gap: 2 },
   tdNameText: { fontSize: 14, fontWeight: '700' },
-  tdSubText: { fontSize: 10, fontWeight: '700', letterSpacing: 1, color: '#94A3B8', textTransform: 'uppercase' },
+  tdSubText: { fontSize: 10, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase' },
   tdDateValue: { flex: 1, fontSize: 14, fontWeight: '700' },
   tdScore: { flex: 1, alignItems: 'center' },
   tdDiffValue: { flex: 1, fontSize: 10, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase' },
@@ -636,18 +595,6 @@ const s = StyleSheet.create({
     borderRadius: 8, borderWidth: 1,
   },
   scoreBadgeText: { fontSize: 10, fontWeight: '800', letterSpacing: 1 },
-  actionBtn: {
-    width: 36, height: 36,
-    borderRadius: 8,
-    alignItems: 'center', justifyContent: 'center',
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1, borderColor: '#E2E8F0',
-  },
-  actionBtnPrimary: {
-    width: 36, height: 36,
-    borderRadius: 8,
-    alignItems: 'center', justifyContent: 'center',
-  },
   actionBtnSmall: {
     flexDirection: 'row', alignItems: 'center',
     paddingVertical: 4, paddingHorizontal: 6,

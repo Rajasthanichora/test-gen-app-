@@ -3,6 +3,8 @@ import { View, Text, TouchableOpacity, StyleSheet, Animated, ScrollView, Easing,
 import { Ionicons } from '@expo/vector-icons';
 import { Question } from '../lib/types';
 import { useTheme, Spacing, BorderRadius, FontSize } from '../lib/theme';
+import { shuffleArray, shuffleQuestionOptions, FlagColor, FLAG_COLORS, FLAG_META, normalizeFlag } from '../lib/utils';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -13,15 +15,6 @@ interface Props {
   onConfirm: (shuffledQuestions: Question[]) => void;
   onCancel: () => void;
   testTitle?: string;
-}
-
-function shuffleArray<T>(arr: T[]): T[] {
-  const a = [...arr];
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a;
 }
 
 // Animated bar for answer distribution
@@ -54,6 +47,7 @@ const abStyles = StyleSheet.create({
 
 // Single question tile with individual animation
 function QuestionTile({ num, isShuffling, color }: { num: number; isShuffling: boolean; color: string }) {
+  const { colors: C } = useTheme();
   const scale = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
@@ -67,33 +61,66 @@ function QuestionTile({ num, isShuffling, color }: { num: number; isShuffling: b
 
   return (
     <Animated.View style={[styles.tile, { backgroundColor: color, transform: [{ scale }] }]}>
-      <Text style={styles.tileText}>{num}</Text>
+      <Text style={[styles.tileText, { color: C.primaryForeground }]}>{num}</Text>
     </Animated.View>
   );
 }
 
 export default function ShuffleScreen({ questions, onConfirm, onCancel, testTitle }: Props) {
   const { colors: C, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
 
   const total = questions.length;
 
-  // Question order: array of original indices
-  const [questionOrder, setQuestionOrder] = useState<number[]>(() => questions.map((_, i) => i));
-  const [questionsShuffled, setQuestionsShuffled] = useState(false);
+  // ─── Which flag groups to run (all on by default = today's behaviour) ───
+  const [selectedFlags, setSelectedFlags] = useState<Set<FlagColor>>(() => new Set(FLAG_COLORS));
+  const flagCounts: Record<FlagColor, number> = { red: 0, blue: 0, green: 0, gray: 0 };
+  for (const q of questions) flagCounts[normalizeFlag(q.flag)]++;
+  const activeQuestions = questions.filter(q => selectedFlags.has(normalizeFlag(q.flag)));
+  const activeCount = activeQuestions.length;
+
+  const toggleFlagGroup = (f: FlagColor) => {
+    setSelectedFlags(prev => {
+      const next = new Set(prev);
+      if (next.has(f)) {
+        if (next.size > 1) next.delete(f); // never empty — "Start Test" must stay usable
+      } else next.add(f);
+      return next;
+    });
+  };
+
+  // Question order: array of ORIGINAL indices, captured ONCE when `questions` first arrives.
+  // Starts pre-shuffled (screen open = already mixed); Re-Shuffle permutes again —
+  // display number stays `origIdx + 1` forever.
+  const [questionOrder, setQuestionOrder] = useState<number[]>(() => shuffleArray(questions.map((_, i) => i)));
+  const [questionsShuffled, setQuestionsShuffled] = useState(true);
   const [isShufflingQ, setIsShufflingQ] = useState(false);
   const [qAnimKey, setQAnimKey] = useState(0); // force tiles to re-render with animation
 
-  // Working questions (applies both shuffles)
-  const [finalQuestions, setFinalQuestions] = useState<Question[]>(questions);
+  // Options-shuffled questions, always indexed by original index (never reordered).
+  // Pre-shuffled on open; correctAnswer tracked by shuffleQuestionOptions.
+  // One shuffle shared by finalQuestions + answerDist so the bars match reality.
+  const initShuffled = useRef<Question[]>(
+    questions.map(q => ({ ...q, ...shuffleQuestionOptions(q) }))
+  ).current;
+  const [finalQuestions, setFinalQuestions] = useState<Question[]>(initShuffled);
 
-  // Options shuffle
-  const [optionsShuffled, setOptionsShuffled] = useState(false);
+  // Shuffle timers — cleared on unmount so setState never fires after unmount
+  const qTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const oTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (qTimeout.current) clearTimeout(qTimeout.current);
+    if (oTimeout.current) clearTimeout(oTimeout.current);
+  }, []);
+
+  // Options shuffle — pre-shuffled on open
+  const [optionsShuffled, setOptionsShuffled] = useState(true);
   const [isShufflingO, setIsShufflingO] = useState(false);
 
-  // Answer distribution
+  // Answer distribution — from the already-shuffled init array
   const [answerDist, setAnswerDist] = useState<[number, number, number, number]>(() => {
     const d: [number, number, number, number] = [0, 0, 0, 0];
-    questions.forEach(q => { if (q.correctAnswer >= 0 && q.correctAnswer < 4) d[q.correctAnswer]++; });
+    initShuffled.forEach(q => { if (q.correctAnswer >= 0 && q.correctAnswer < 4) d[q.correctAnswer]++; });
     return d;
   });
   const maxAnswer = Math.max(...answerDist, 1);
@@ -117,9 +144,9 @@ export default function ShuffleScreen({ questions, onConfirm, onCancel, testTitl
   const spinInterO = spinO.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
 
   const letters = ['A', 'B', 'C', 'D'];
-  const aColors = [C.primary, '#06B6D4', '#F59E0B', '#10B981'];
+  const aColors = [C.primary, C.accent, C.warning, C.success];
 
-  // Tile colors — each original question gets a unique color
+  // Tile colors — one per ORIGINAL question index, stable across re-shuffles
   const tileColors = useRef(
     questions.map((_, i) => {
       const hue = (i * (360 / Math.max(total, 1))) % 360;
@@ -127,29 +154,24 @@ export default function ShuffleScreen({ questions, onConfirm, onCancel, testTitl
     })
   ).current;
 
-  // Shuffle Questions
+  // Shuffle Questions — permutes ORDER only; original indices (and so numbers) are untouched
   const handleShuffleQuestions = useCallback(() => {
     if (isShufflingQ) return;
     setIsShufflingQ(true);
     const spinAnim = startSpin(spinQ);
 
-    setTimeout(() => {
-      const newOrder = shuffleArray(questionOrder);
-      setQuestionOrder(newOrder);
+    qTimeout.current = setTimeout(() => {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      setQuestionOrder(order => shuffleArray(order));
       setQuestionsShuffled(true);
       setQAnimKey(k => k + 1);
-
-      // Rebuild finalQuestions from new order
-      const reordered = newOrder.map(i => finalQuestions[i]);
-      setFinalQuestions(reordered);
-
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
 
       spinAnim.stop();
       spinQ.setValue(0);
       setIsShufflingQ(false);
+      qTimeout.current = null;
     }, 600);
-  }, [isShufflingQ, questionOrder, finalQuestions, spinQ]);
+  }, [isShufflingQ, spinQ]);
 
   // Shuffle Options
   const handleShuffleOptions = useCallback(() => {
@@ -162,13 +184,9 @@ export default function ShuffleScreen({ questions, onConfirm, onCancel, testTitl
       Animated.timing(a, { toValue: 0, duration: 200, useNativeDriver: false })
     )).start();
 
-    setTimeout(() => {
-      const newQuestions = finalQuestions.map(q => {
-        const correctText = q.options[q.correctAnswer];
-        const shuffledOpts = shuffleArray(q.options);
-        const newIdx = shuffledOpts.indexOf(correctText);
-        return { ...q, options: shuffledOpts, correctAnswer: newIdx };
-      });
+    oTimeout.current = setTimeout(() => {
+      // shuffleQuestionOptions tracks the new correctAnswer index by ORIGINAL position
+      const newQuestions = finalQuestions.map(q => ({ ...q, ...shuffleQuestionOptions(q) }));
       setFinalQuestions(newQuestions);
       setOptionsShuffled(true);
 
@@ -185,11 +203,16 @@ export default function ShuffleScreen({ questions, onConfirm, onCancel, testTitl
       spinAnim.stop();
       spinO.setValue(0);
       setIsShufflingO(false);
+      oTimeout.current = null;
     }, 600);
   }, [isShufflingO, finalQuestions, aBarAnims, spinO]);
 
   const handleStart = () => {
-    onConfirm(finalQuestions);
+    if (!activeCount) return;
+    // Only the ticked flag groups run; display order applied at confirm
+    onConfirm(questionOrder
+      .map(i => finalQuestions[i])
+      .filter(q => selectedFlags.has(normalizeFlag(q.flag))));
   };
 
   // How many tiles to show (max 20 for visual clarity, show first N)
@@ -197,7 +220,7 @@ export default function ShuffleScreen({ questions, onConfirm, onCancel, testTitl
 
   return (
     <View style={[styles.container, { backgroundColor: C.background }]}>
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={[styles.scroll, { paddingTop: insets.top + Spacing.lg }]} showsVerticalScrollIndicator={false}>
         {/* Logo + Title */}
         <View style={styles.logoRow}>
           <View style={[styles.logoWrap, { backgroundColor: C.primary + '15' }]}>
@@ -206,27 +229,75 @@ export default function ShuffleScreen({ questions, onConfirm, onCancel, testTitl
           <View style={{ flex: 1 }}>
             <Text style={[styles.testTitle, { color: C.foreground }]} numberOfLines={1}>{testTitle || 'Test'}</Text>
             <Text style={[styles.testSub, { color: C.mutedForeground }]}>
-              {questions.length} questions · {optionsShuffled ? 'Options shuffled' : 'Ready to shuffle'}
+              {activeCount} of {questions.length} questions · {optionsShuffled ? 'Options shuffled' : 'Ready to shuffle'}
             </Text>
           </View>
+        </View>
+
+        {/* ─── Flag groups to include in this test ─── */}
+        <View style={[styles.card, { backgroundColor: C.card, borderColor: C.border }]}>
+          <View style={styles.cardHeader}>
+            <View style={[styles.cardIcon, { backgroundColor: FLAG_META.red.hex + '15' }]}>
+              <Ionicons name="flag" size={16} color={FLAG_META.red.hex} />
+            </View>
+            <Text style={[styles.cardTitle, { color: C.foreground }]}>Questions to Include</Text>
+          </View>
+
+          <View style={styles.flagChips}>
+            {FLAG_COLORS.map(f => {
+              const meta = FLAG_META[f];
+              const active = selectedFlags.has(f);
+              const n = flagCounts[f];
+              return (
+                <TouchableOpacity
+                  key={f}
+                  style={[styles.flagChip, {
+                    backgroundColor: active ? meta.hex + '1A' : C.background,
+                    borderColor: active ? meta.hex : C.border,
+                    opacity: n ? 1 : 0.5,
+                  }]}
+                  onPress={() => toggleFlagGroup(f)}
+                  disabled={!n}
+                  activeOpacity={0.75}
+                >
+                  <View style={[styles.flagChipDot, { backgroundColor: active ? meta.hex : C.muted }]} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: active ? C.foreground : C.mutedForeground }} numberOfLines={1}>
+                      {meta.label}{f === 'gray' ? ' ⚠️' : ''}
+                    </Text>
+                    <Text style={{ fontSize: 10, color: C.mutedForeground }}>{meta.desc}</Text>
+                  </View>
+                  <View style={[styles.flagChipCount, { backgroundColor: active ? meta.hex + '25' : C.muted + '40' }]}>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: active ? meta.hex : C.mutedForeground }}>{n}</Text>
+                  </View>
+                  <Ionicons name={active ? 'checkbox' : 'square-outline'} size={16}
+                    color={active ? meta.hex : C.mutedForeground} />
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <Text style={{ fontSize: 10.5, color: C.mutedForeground }}>
+            Tap a group to drop it from this test · {activeCount} question{activeCount === 1 ? '' : 's'} will run
+          </Text>
         </View>
 
         {/* ─── Question Order Card ─── */}
         <View style={[styles.card, { backgroundColor: C.card, borderColor: C.border }]}>
           <View style={styles.cardHeader}>
-            <View style={[styles.cardIcon, { backgroundColor: '#10B981' + '15' }]}>
-              <Ionicons name="reorder-three-outline" size={16} color="#10B981" />
+            <View style={[styles.cardIcon, { backgroundColor: C.success + '15' }]}>
+              <Ionicons name="reorder-three-outline" size={16} color={C.success} />
             </View>
             <Text style={[styles.cardTitle, { color: C.foreground }]}>Question Order</Text>
             {isShufflingQ && (
               <Animated.View style={{ transform: [{ rotate: spinInterQ }] }}>
-                <Ionicons name="sync" size={14} color="#10B981" />
+                <Ionicons name="sync" size={14} color={C.success} />
               </Animated.View>
             )}
             {questionsShuffled && !isShufflingQ && (
-              <View style={[styles.doneBadge, { backgroundColor: '#10B981' + '15' }]}>
-                <Ionicons name="checkmark" size={12} color="#10B981" />
-                <Text style={[styles.doneText, { color: '#10B981' }]}>Shuffled</Text>
+              <View style={[styles.doneBadge, { backgroundColor: C.success + '15' }]}>
+                <Ionicons name="checkmark" size={12} color={C.success} />
+                <Text style={[styles.doneText, { color: C.success }]}>Shuffled</Text>
               </View>
             )}
           </View>
@@ -250,19 +321,19 @@ export default function ShuffleScreen({ questions, onConfirm, onCancel, testTitl
 
           {/* Shuffle button */}
           <TouchableOpacity
-            style={[styles.shuffleBtn, { backgroundColor: '#10B981' + '12', borderColor: '#10B981' + '30' }]}
+            style={[styles.shuffleBtn, { backgroundColor: C.success + '12', borderColor: C.success + '30' }]}
             onPress={handleShuffleQuestions}
             disabled={isShufflingQ}
             activeOpacity={0.7}
           >
             {isShufflingQ ? (
               <Animated.View style={{ transform: [{ rotate: spinInterQ }] }}>
-                <Ionicons name="sync" size={16} color="#10B981" />
+                <Ionicons name="sync" size={16} color={C.success} />
               </Animated.View>
             ) : (
-              <Ionicons name="swap-vertical" size={16} color="#10B981" />
+              <Ionicons name="swap-vertical" size={16} color={C.success} />
             )}
-            <Text style={[styles.shuffleBtnText, { color: '#10B981' }]}>
+            <Text style={[styles.shuffleBtnText, { color: C.success }]}>
               {isShufflingQ ? 'Shuffling...' : questionsShuffled ? 'Re-Shuffle Questions' : 'Shuffle Questions'}
             </Text>
           </TouchableOpacity>
@@ -319,7 +390,7 @@ export default function ShuffleScreen({ questions, onConfirm, onCancel, testTitl
       </ScrollView>
 
       {/* Fixed bottom bar */}
-      <View style={[styles.bottomBar, { backgroundColor: C.card, borderTopColor: C.border }]}>
+      <View style={[styles.bottomBar, { backgroundColor: C.card, borderTopColor: C.border, paddingBottom: insets.bottom + Spacing.md }]}>
         <TouchableOpacity
           style={[styles.cancelBtn, { borderColor: C.border }]}
           onPress={onCancel}
@@ -329,12 +400,15 @@ export default function ShuffleScreen({ questions, onConfirm, onCancel, testTitl
           <Text style={[styles.cancelText, { color: C.foreground }]}>Back</Text>
         </TouchableOpacity>
         <TouchableOpacity
-          style={[styles.startBtn, { backgroundColor: C.primary }]}
+          style={[styles.startBtn, { backgroundColor: C.primary, opacity: activeCount ? 1 : 0.5 }]}
           onPress={handleStart}
+          disabled={!activeCount}
           activeOpacity={0.7}
         >
-          <Ionicons name="play" size={18} color="#FFFFFF" />
-          <Text style={styles.startText}>Start Test</Text>
+          <Ionicons name="play" size={18} color={C.primaryForeground} />
+          <Text style={[styles.startText, { color: C.primaryForeground }]}>
+            Start Test{activeCount !== total ? ` (${activeCount})` : ''}
+          </Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -365,7 +439,7 @@ const styles = StyleSheet.create({
     width: 38, height: 38, borderRadius: 8,
     alignItems: 'center', justifyContent: 'center',
   },
-  tileText: { fontSize: 11, fontWeight: '800', color: '#FFFFFF' },
+  tileText: { fontSize: 11, fontWeight: '800' },
 
   // Answer bars
   aBars: { gap: Spacing.sm },
@@ -377,6 +451,18 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.lg, borderWidth: 1,
   },
   shuffleBtnText: { fontSize: FontSize.sm, fontWeight: '600' },
+
+  // Flag group chips
+  flagChips: { gap: Spacing.xs },
+  flagChip: {
+    flexDirection: 'row', alignItems: 'center', gap: Spacing.sm,
+    padding: Spacing.sm + 2, borderRadius: BorderRadius.md, borderWidth: 1.5,
+  },
+  flagChipDot: { width: 12, height: 12, borderRadius: 6 },
+  flagChipCount: {
+    minWidth: 30, paddingHorizontal: 6, paddingVertical: 3,
+    borderRadius: BorderRadius.sm, alignItems: 'center',
+  },
 
   // Bottom bar
   bottomBar: {
@@ -396,5 +482,5 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.md, paddingHorizontal: Spacing.xl,
     borderRadius: BorderRadius.lg, gap: Spacing.sm, flex: 1,
   },
-  startText: { fontSize: FontSize.md, fontWeight: '700', color: '#FFFFFF' },
+  startText: { fontSize: FontSize.md, fontWeight: '700' },
 });

@@ -1,66 +1,30 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet, ActivityIndicator,
-  Alert, Platform, ScrollView, TextInput, Animated, Modal, Image,
+  Alert, Platform, ScrollView, TextInput, Modal, Image,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme, Spacing, BorderRadius, FontSize } from '../lib/theme';
+import { confirmAction } from '../lib/confirm';
 import { getItem } from '../lib/storage';
 import {
   insertMCQRows, getMCQCount, getTopicCounts,
   clearMCQTable, getMCQByIndex, MCQRow,
-  getMCQRowsByTag, updateMCQRow,
+  getMCQRowsByTag, updateMCQRow, removeQuestionTag,
 } from '../lib/electrician-db';
-import { removeQuestionTag } from '../lib/electrician-db';
 import { Question } from '../lib/types';
+import { normalizeFlag } from '../lib/utils';
+import { saveN8nResult } from '../lib/n8n-results';
+import { TopicModule, defaultModules, getModules, topicLabel, MODE_ELECTRICIAN_KEY } from '../lib/topic-map';
+import { buildN8nRequest, callN8nWebhook, N8nMethod } from '../lib/n8n-request';
 import ShuffleScreen from '../components/ShuffleScreen';
 import QuizInterface from '../components/QuizInterface';
 
 const N8N_WEBHOOK_KEY = 'examforge_n8n_webhook_url';
 const N8N_PARAMS_KEY = 'examforge_n8n_params';
-
-// ─── Module definitions ───
-const MODULES: { title: string; color: string; icon: any; topics: string[] }[] = [
-  {
-    title: 'Module 1 — Basics', color: '#F59E0B', icon: 'flash-outline',
-    topics: [
-      'Basic_Electricity', 'Resistor', 'DC_Theory', 'Capacitor_and_Inductor',
-      'AC_Theory', 'Poly_Phase_System', 'Electrolysis_Cell_and_Battery', 'Magnetism',
-    ],
-  },
-  {
-    title: 'Module 2 — Components', color: '#4F46E5', icon: 'construct-outline',
-    topics: [
-      'Occupational_Safety_and_Health', 'Common_Tools_for_an_Electrician', 'Electrical_Symbol',
-      'Conductor_Semi_Conductor_and_Insulator', 'Soldering', 'Electrical_Appliances',
-      'Earthing_and_Underground_Cable', 'Cable_and_Joints', 'Wiring', 'Electrical_Accessories',
-    ],
-  },
-  {
-    title: 'Module 3 — Machines', color: '#3B82F6', icon: 'settings-outline',
-    topics: [
-      'DC_Machine', 'DC_Generator', 'DC_Motor', 'Alternator', 'Transformer',
-      'Single_Phase_Motor', 'Three_Phase_Induction_Motor', 'Three_Phase_Synchronous_Motor', 'Winding',
-    ],
-  },
-  {
-    title: 'Module 4 — Electronics', color: '#10B981', icon: 'hardware-chip-outline',
-    topics: [
-      'Digital_Electronics', 'Basic_Electronics', 'Diodes', 'Rectifier',
-      'Transistor_and_FET', 'Amplifier_and_Oscillator', 'CRO', 'Power_Electronics',
-    ],
-  },
-  {
-    title: 'Module 5 — Power System', color: '#F43F5E', icon: 'flash',
-    topics: [
-      'Electrical_Measuring_Instruments', 'Generation', 'Transmission_and_Distribution',
-      'Protection_Devices', 'Illumination',
-    ],
-  },
-];
-
-const ALL_TOPICS = MODULES.flatMap(m => m.topics);
 
 type TopicMap = Record<string, number>;
 
@@ -68,34 +32,46 @@ function fmtTopic(raw: string): string {
   return raw.replace(/_/g, ' ');
 }
 
-/** Convert MCQRow (Hindi) → Question format */
+/** Convert MCQRow (Hindi primary) → Question format with index-parallel EN mirror */
 function mcqRowToQuestion(row: MCQRow): Question {
-  const options = [row.a_hindi, row.b_hindi, row.c_hindi, row.d_hindi, row.e_hindi].filter(Boolean);
-  const answerText = row.answer?.trim().toLowerCase() || '';
-  let correctIdx = 0;
-  if (answerText === row.a_hindi?.trim().toLowerCase()) correctIdx = 0;
-  else if (answerText === row.b_hindi?.trim().toLowerCase()) correctIdx = 1;
-  else if (answerText === row.c_hindi?.trim().toLowerCase()) correctIdx = 2;
-  else if (answerText === row.d_hindi?.trim().toLowerCase()) correctIdx = 3;
-  else if (row.e_hindi && answerText === row.e_hindi.trim().toLowerCase()) correctIdx = 4;
-  else {
-    const letterMatch = answerText.match(/^([a-e])/);
-    if (letterMatch) correctIdx = letterMatch[1].charCodeAt(0) - 97;
-  }
+  const hi = [row.a_hindi, row.b_hindi, row.c_hindi, row.d_hindi, row.e_hindi];
+  const en = [row.a_eng, row.b_eng, row.c_eng, row.d_eng, row.e_engl];
+  // Hindi decides which slots exist; EN mirrors the SAME slots (blank = missing
+  // translation). Separate filtering desynced HI/EN indexes after option shuffle.
+  const keep = hi.map((s, i) => (s && s.trim() ? i : -1)).filter(i => i >= 0);
+  const options = keep.map(i => hi[i]!);
+  const optionsEn = keep.map(i => en[i] || '');
+  const slotOf = (raw: string | undefined, slots: (string | undefined)[]): number => {
+    const low = (raw || '').trim().toLowerCase();
+    if (!low) return -1;
+    let s = slots.findIndex(o => o && o.trim().toLowerCase() === low);
+    if (s < 0) {
+      const m = low.match(/^\(?([a-e])\)?/);
+      s = m ? m[1].charCodeAt(0) - 97 : -1;
+    }
+    return s;
+  };
+  const pos = (s: number) => { const p = keep.indexOf(s); return p >= 0 ? p : 0; };
+  const hiSlot = slotOf(row.answer, hi);
+  const enSlot = slotOf(row.answer_en || row.answer, en);
   return {
     id: `ecq_${row.id}`,
     question: row.question || row.question_en || '',
     options,
-    correctAnswer: correctIdx,
+    optionsEn,
+    correctAnswer: pos(hiSlot),
+    correctAnswerEn: pos(enSlot >= 0 ? enSlot : hiSlot),
     explanation: row.explanation || row.explaination_en || '',
     difficulty: 'medium' as const,
     topic: row.index || '',
+    flag: normalizeFlag(row.flag),
   };
 }
 
 export default function ElectricianScreen() {
   const router = useRouter();
   const { colors: C } = useTheme();
+  const insets = useSafeAreaInsets();
 
   // ─── Overview state ───
   const [loading, setLoading] = useState(true);
@@ -105,6 +81,9 @@ export default function ElectricianScreen() {
   const [topicMap, setTopicMap] = useState<TopicMap>({});
   const [webhookUrl, setWebhookUrl] = useState('');
   const [clearing, setClearing] = useState(false);
+  // Topic modules come from Settings → Know → Built in Topic Names (seed = built-ins)
+  const [modules, setModules] = useState<TopicModule[]>(defaultModules(MODE_ELECTRICIAN_KEY));
+  const tLabel = (raw: string) => topicLabel(modules, raw);
 
   // ─── Quiz state ───
   const [view, setView] = useState<'overview' | 'shuffle' | 'quiz' | 'results' | 'edit'>('overview');
@@ -112,7 +91,7 @@ export default function ElectricianScreen() {
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
   const [quizTime, setQuizTime] = useState(0);
   const [quizTitle, setQuizTitle] = useState('');
-  const [quizBilingual, setQuizBilingual] = useState<Record<string, { question_en: string; options_en: string[]; explanation_en: string }>>({});
+  const [quizBilingual, setQuizBilingual] = useState<Record<string, { question_en: string; explanation_en: string }>>({});
 
   // ─── Edit state ───
   const [editQuestions, setEditQuestions] = useState<MCQRow[]>([]);
@@ -135,6 +114,7 @@ export default function ElectricianScreen() {
     try {
       const url = await getItem(N8N_WEBHOOK_KEY);
       setWebhookUrl(url || '');
+      setModules(await getModules(MODE_ELECTRICIAN_KEY));
       const count = await getMCQCount();
       setTotalCount(count);
       if (count > 0) {
@@ -178,7 +158,10 @@ export default function ElectricianScreen() {
       }
       // Merge edited fields into row before sending so n8n gets updated data on first click
       const mergedRow = { ...row, ...fields } as MCQRow;
-      await sendN8NEdit(mergedRow);
+      const synced = await sendN8NEdit(mergedRow);
+      if (!synced) {
+        Alert.alert('Saved locally', 'Your edit was saved on this device, but it could NOT be sent to n8n. Check the webhook and try again.');
+      }
       // Update local list with merged data
       setEditQuestions(prev => prev.map(r => r.id === row.id ? mergedRow : r));
       setEditSaveStatus('done');
@@ -202,10 +185,10 @@ export default function ElectricianScreen() {
     }
   };
 
-  const sendN8NEdit = async (row: MCQRow) => {
+  const sendN8NEdit = async (row: MCQRow): Promise<boolean> => {
     try {
       const url = await getItem(N8N_WEBHOOK_KEY);
-      if (!url) return;
+      if (!url) return true; // n8n not configured — local save is enough
       const paramsJson = await getItem(N8N_PARAMS_KEY);
       let customParamName = 'edit_question';
       let customParamValue = '';
@@ -233,12 +216,16 @@ export default function ElectricianScreen() {
         d_eng: row.d_eng, answer_en: row.answer_en,
         explaination_en: row.explaination_en, index: row.index || '',
       };
-      // Custom param: user's number
-      let fullUrl = `${url}${url.includes('?') ? '&' : '?'}${encodeURIComponent(customParamName)}=${encodeURIComponent(customParamValue || String(row.id))}`;
-      // Default param: full question JSON
-      fullUrl += `&${encodeURIComponent(defaultParamName)}=${encodeURIComponent(JSON.stringify(questionData))}`;
-      fetch(fullUrl, { method: method as any, headers: { Accept: 'application/json' } }).catch(() => {});
-    } catch {}
+      // Custom param: user's number; default param: full question JSON.
+      // GET → query string; POST → JSON body (long bilingual JSON no longer hits URL limits).
+      // Await the sync — fire-and-forget reported "saved" even when nothing reached n8n.
+      return await callN8nWebhook(url, {
+        [customParamName]: customParamValue || String(row.id),
+        [defaultParamName]: JSON.stringify(questionData),
+      }, method as N8nMethod);
+    } catch {
+      return false;
+    }
   };
 
   const handleFetch = async () => {
@@ -250,54 +237,70 @@ export default function ElectricianScreen() {
       if (savedParamsJson) {
         try { fetchParam = JSON.parse(savedParamsJson).find((p: any) => p.id === 'fetch') || null; } catch {}
       }
-      let url = webhookUrl;
-      if (fetchParam?.paramName) {
-        url += `${url.includes('?') ? '&' : '?'}${encodeURIComponent(fetchParam.paramName)}=${encodeURIComponent(fetchParam.paramValue)}`;
-      }
+      // GET → query param; POST → JSON body. Same builder as every subject screen.
+      const req = buildN8nRequest(
+        webhookUrl,
+        fetchParam?.paramName ? { [fetchParam.paramName]: fetchParam.paramValue || '' } : {},
+        (fetchParam?.method || 'GET') as N8nMethod
+      );
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 60000);
-      const res = await fetch(url, { method: (fetchParam?.method || 'GET') as any, signal: ctrl.signal, headers: { Accept: 'application/json' } });
+      const res = await fetch(req.url, { ...req.init, signal: ctrl.signal } as any);
       clearTimeout(t);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       const items: any[] = Array.isArray(data) ? data : data.questions || data.data || [];
       if (!items.length) { Alert.alert('Empty', 'N8N returned 0 records.'); setFetching(false); return; }
+      // Validate shape BEFORE clearing the bank — a changed n8n payload must not wipe stored questions
+      const valid = items.filter(r => r && typeof r === 'object' && (r.question || r.question_en));
+      if (!valid.length) {
+        const fields = items[0] && typeof items[0] === 'object' ? Object.keys(items[0]).slice(0, 12).join(', ') : typeof items[0];
+        Alert.alert('Unrecognized shape', `Got ${items.length} records but none have a "question" field.\nReceived fields: ${fields}\n\nCheck your n8n workflow output.`);
+        setFetching(false);
+        return;
+      }
       await clearMCQTable();
-      await insertMCQRows(items);
+      const inserted = await insertMCQRows(valid);
       await loadOverview();
-      Alert.alert('Fetched', `${items.length} questions stored.`);
+      const skipped = valid.length - inserted;
+      Alert.alert('Fetched', skipped > 0
+        ? `${inserted} questions stored (${skipped} skipped — invalid rows).`
+        : `${inserted} questions stored.`);
     } catch (err: any) {
       Alert.alert('Failed', err?.name === 'AbortError' ? 'Timed out.' : err?.message || 'Fetch error.');
     } finally { setFetching(false); }
   };
 
-  const handleClear = async () => {
-    setClearing(true);
-    try {
-      await clearMCQTable();
-      setTotalCount(0); setTopicCount(0); setTopicMap({});
-    } catch (e: any) { Alert.alert('Error', e?.message); } finally { setClearing(false); }
+  const handleClear = () => {
+    // Item 8: Clear bank was one tap, zero confirmation — permanent data loss.
+    confirmAction('Clear Bank?', 'This will permanently delete ALL stored Electrician questions and tags.', async () => {
+      setClearing(true);
+      try {
+        await clearMCQTable();
+        setTotalCount(0); setTopicCount(0); setTopicMap({});
+      } catch (e: any) { Alert.alert('Error', e?.message); } finally { setClearing(false); }
+    }, 'Clear All');
   };
 
   // ─── Topic click → start quiz ───
   const handleTopicPress = async (name: string) => {
     try {
       const rows = await getMCQByIndex(name);
-      if (rows.length === 0) { Alert.alert('No Questions', `No questions found for "${fmtTopic(name)}".`); return; }
+      if (rows.length === 0) { Alert.alert('No Questions', `No questions found for "${tLabel(name)}".`); return; }
       const questions = rows.map(mcqRowToQuestion);
-      // Build bilingual data
-      const bi: Record<string, { question_en: string; options_en: string[]; explanation_en: string }> = {};
+      // EN question/explanation text only — EN options + answer live on the Question
+      // (optionsEn/correctAnswerEn), so the shuffle keeps both languages aligned.
+      const bi: Record<string, { question_en: string; explanation_en: string }> = {};
       for (let i = 0; i < rows.length; i++) {
         const r = rows[i];
         bi[questions[i].id] = {
           question_en: r.question_en || '',
-          options_en: [r.a_eng, r.b_eng, r.c_eng, r.d_eng, r.e_engl].filter(Boolean),
           explanation_en: r.explaination_en || '',
         };
       }
       setQuizBilingual(bi);
       setQuizQuestions(questions);
-      setQuizTitle(fmtTopic(name));
+      setQuizTitle(tLabel(name));
       setView('shuffle');
     } catch (e: any) {
       Alert.alert('Error', e?.message || 'Failed to load questions');
@@ -318,6 +321,16 @@ export default function ElectricianScreen() {
     setQuizAnswers(answers);
     setQuizTime(time);
     setView('results');
+    // Home screen Recent / weekly accuracy only track n8n banks
+    const score = quizQuestions.filter(q => answers[q.id] === q.correctAnswer).length;
+    saveN8nResult({
+      // Reserved id — never collides with a user subject literally named "Electrician"
+      subjectId: MODE_ELECTRICIAN_KEY,
+      subject: 'Electrician',
+      topic: quizTitle,
+      score,
+      total: quizQuestions.length,
+    }).catch(() => {});
   };
 
   const handleRetry = () => {
@@ -353,19 +366,19 @@ export default function ElectricianScreen() {
   if (view === 'results') {
     return (
       <View style={[styles.container, { backgroundColor: C.background }]}>
-        <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border }]}>
+        <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border, paddingTop: insets.top + Spacing.sm }]}>
           <TouchableOpacity onPress={handleNewTest} style={styles.backBtn}>
             <Ionicons name="arrow-back" size={24} color={C.foreground} />
           </TouchableOpacity>
           <Text style={[styles.headerTitle, { color: C.foreground }]}>Results</Text>
-          <View style={{ width: 36 }} />
+          <View style={{ width: 44 }} />
         </View>
         {(() => {
           const correctCount = quizQuestions.filter(q => quizAnswers[q.id] === q.correctAnswer).length;
           const total = quizQuestions.length;
           const pct = total > 0 ? Math.round((correctCount / total) * 100) : 0;
           const grade = pct >= 80 ? 'A' : pct >= 60 ? 'B' : pct >= 40 ? 'C' : 'F';
-          const gradeColor = pct >= 80 ? '#10B981' : pct >= 60 ? C.primary : pct >= 40 ? '#F59E0B' : '#F43F5E';
+          const gradeColor = pct >= 80 ? C.success : pct >= 60 ? C.primary : pct >= 40 ? C.warning : C.destructive;
           const mins = Math.floor(quizTime / 60);
           const secs = quizTime % 60;
           return (
@@ -384,10 +397,10 @@ export default function ElectricianScreen() {
                 const userAns = quizAnswers[q.id];
                 const isCorrect = userAns === q.correctAnswer;
                 return (
-                  <View key={q.id} style={[styles.reviewCard, { backgroundColor: C.card, borderColor: isCorrect ? '#10B98140' : '#F43F5E40' }]}>
+                  <View key={q.id} style={[styles.reviewCard, { backgroundColor: C.card, borderColor: isCorrect ? C.success + '40' : C.destructive + '40' }]}>
                     <View style={styles.reviewHeader}>
-                      <View style={[styles.reviewBadge, { backgroundColor: isCorrect ? '#10B98120' : '#F43F5E20' }]}>
-                        <Ionicons name={isCorrect ? 'checkmark' : 'close'} size={12} color={isCorrect ? '#10B981' : '#F43F5E'} />
+                      <View style={[styles.reviewBadge, { backgroundColor: isCorrect ? C.success + '20' : C.destructive + '20' }]}>
+                        <Ionicons name={isCorrect ? 'checkmark' : 'close'} size={12} color={isCorrect ? C.success : C.destructive} />
                       </View>
                       <Text style={[styles.reviewQ, { color: C.foreground }]} numberOfLines={2}>{i + 1}. {q.question}</Text>
                     </View>
@@ -396,15 +409,15 @@ export default function ElectricianScreen() {
                       const isAnswer = oi === q.correctAnswer;
                       return (
                         <View key={oi} style={[styles.reviewOpt, {
-                          backgroundColor: isAnswer ? '#10B98112' : isThis ? '#F43F5E12' : 'transparent',
-                          borderColor: isAnswer ? '#10B98130' : isThis ? '#F43F5E30' : C.border,
+                          backgroundColor: isAnswer ? C.success + '12' : isThis ? C.destructive + '12' : 'transparent',
+                          borderColor: isAnswer ? C.success + '30' : isThis ? C.destructive + '30' : C.border,
                         }]}>
-                          <Text style={{ fontSize: 10, fontWeight: '700', color: isAnswer ? '#10B981' : isThis ? '#F43F5E' : C.mutedForeground }}>
+                          <Text style={{ fontSize: 10, fontWeight: '700', color: isAnswer ? C.success : isThis ? C.destructive : C.mutedForeground }}>
                             {String.fromCharCode(65 + oi)}
                           </Text>
                           <Text style={{ fontSize: 11, color: C.foreground, flex: 1 }} numberOfLines={2}>{opt}</Text>
-                          {isAnswer && <Ionicons name="checkmark-circle" size={14} color="#10B981" />}
-                          {isThis && !isAnswer && <Ionicons name="close-circle" size={14} color="#F43F5E" />}
+                          {isAnswer && <Ionicons name="checkmark-circle" size={14} color={C.success} />}
+                          {isThis && !isAnswer && <Ionicons name="close-circle" size={14} color={C.destructive} />}
                         </View>
                       );
                     })}
@@ -417,8 +430,8 @@ export default function ElectricianScreen() {
 
               <View style={styles.resultsActions}>
                 <TouchableOpacity style={[styles.resultsBtn, { backgroundColor: C.primary }]} onPress={handleRetry}>
-                  <Ionicons name="refresh" size={16} color="#FFF" />
-                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFF' }}>  Retry</Text>
+                  <Ionicons name="refresh" size={16} color={C.primaryForeground} />
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: C.primaryForeground }}>  Retry</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={[styles.resultsBtn, { backgroundColor: C.muted }]} onPress={handleNewTest}>
                   <Ionicons name="arrow-back" size={16} color={C.foreground} />
@@ -437,35 +450,44 @@ export default function ElectricianScreen() {
     return (
       <View style={[styles.container, { backgroundColor: C.background }]}>
         {/* Header */}
-        <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border }]}>
+        <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border, paddingTop: insets.top + Spacing.sm }]}>
           <TouchableOpacity onPress={() => setView('overview')} style={styles.backBtn}>
             <Ionicons name="arrow-back" size={24} color={C.foreground} />
           </TouchableOpacity>
           <Text style={[styles.headerTitle, { color: C.foreground }]}>Edit Questions ({editQuestions.length})</Text>
-          <View style={{ width: 40 }} />
+          <View style={{ width: 44 }} />
         </View>
 
         {/* Success indicator */}
         {editSaveStatus === 'done' && (
-          <View style={[styles.editSuccessBanner, { backgroundColor: '#10B98118', borderBottomColor: '#10B98130' }]}>
-            <Ionicons name="checkmark-circle" size={16} color="#10B981" />
-            <Text style={{ fontSize: 12, fontWeight: '600', color: '#10B981', marginLeft: 6 }}>Saved & sent to n8n</Text>
+          <View style={[styles.editSuccessBanner, { backgroundColor: C.success + '18', borderBottomColor: C.success + '30' }]}>
+            <Ionicons name="checkmark-circle" size={16} color={C.success} />
+            <Text style={{ fontSize: 12, fontWeight: '600', color: C.success, marginLeft: 6 }}>Saved & sent to n8n</Text>
           </View>
         )}
 
         {editQuestions.length === 0 ? (
           <View style={styles.center}>
-            <Ionicons name="checkmark-circle-outline" size={48} color="#10B981" />
+            <Ionicons name="checkmark-circle-outline" size={48} color={C.success} />
             <Text style={{ fontSize: 14, fontWeight: '600', color: C.foreground, marginTop: 8 }}>All clear!</Text>
             <Text style={{ fontSize: 12, color: C.mutedForeground, marginTop: 4 }}>No questions tagged for editing</Text>
           </View>
         ) : (
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: Spacing.md, gap: Spacing.md, paddingBottom: 40 }}>
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
+          >
+          <ScrollView
+            style={{ flex: 1 }}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ padding: Spacing.md, gap: Spacing.md, paddingBottom: 40 }}
+          >
             {editQuestions.map((row) => {
               const isExpanded = editExpandedId === row.id;
               const prefix = `ecq_${row.id}_`;
               return (
-                <View key={row.id} style={[styles.editCard, { backgroundColor: C.card, borderColor: isExpanded ? '#F59E0B40' : C.border }]}>
+                <View key={row.id} style={[styles.editCard, { backgroundColor: C.card, borderColor: isExpanded ? C.warning + '40' : C.border }]}>
                   {/* Card header */}
                   <TouchableOpacity
                     style={styles.editCardHeader}
@@ -480,6 +502,7 @@ export default function ElectricianScreen() {
                           [`${prefix}b_hindi`]: row.b_hindi || '',
                           [`${prefix}c_hindi`]: row.c_hindi || '',
                           [`${prefix}d_hindi`]: row.d_hindi || '',
+                          [`${prefix}e_hindi`]: row.e_hindi || '',
                           [`${prefix}answer`]: row.answer || '',
                           [`${prefix}explanation`]: row.explanation || '',
                           [`${prefix}question_en`]: row.question_en || '',
@@ -487,6 +510,7 @@ export default function ElectricianScreen() {
                           [`${prefix}b_eng`]: row.b_eng || '',
                           [`${prefix}c_eng`]: row.c_eng || '',
                           [`${prefix}d_eng`]: row.d_eng || '',
+                          [`${prefix}e_engl`]: row.e_engl || '',
                           [`${prefix}answer_en`]: row.answer_en || '',
                           [`${prefix}explaination_en`]: row.explaination_en || '',
                         };
@@ -496,15 +520,15 @@ export default function ElectricianScreen() {
                     }}
                     activeOpacity={0.7}
                   >
-                    <View style={[styles.editCardIcon, { backgroundColor: '#F59E0B18' }]}>
-                      <Ionicons name="pencil" size={14} color="#F59E0B" />
+                    <View style={[styles.editCardIcon, { backgroundColor: C.warning + '18' }]}>
+                      <Ionicons name="pencil" size={14} color={C.warning} />
                     </View>
                     <Text style={[styles.editCardText, { color: C.foreground }]} numberOfLines={2}>
                       {row.question || row.question_en || 'Untitled'}
                     </Text>
                     {row.index ? (
-                      <View style={[styles.editIndexBadge, { backgroundColor: '#F59E0B15' }]}>
-                        <Text style={{ fontSize: 9, fontWeight: '700', color: '#F59E0B' }} numberOfLines={1}>{row.index}</Text>
+                      <View style={[styles.editIndexBadge, { backgroundColor: C.warning + '15' }]}>
+                        <Text style={{ fontSize: 9, fontWeight: '700', color: C.warning }} numberOfLines={1}>{row.index}</Text>
                       </View>
                     ) : null}
                     <Ionicons name={isExpanded ? 'chevron-up' : 'chevron-down'} size={18} color={C.mutedForeground} />
@@ -516,8 +540,8 @@ export default function ElectricianScreen() {
                       {/* Index / Topic Dropdown */}
                       <View style={[styles.editSection, { backgroundColor: C.background, borderColor: C.border }]}>
                         <View style={styles.editSectionHeader}>
-                          <Ionicons name="pricetag-outline" size={12} color="#F59E0B" />
-                          <Text style={[styles.editSectionTitle, { color: '#F59E0B' }]}>Index / Topic</Text>
+                          <Ionicons name="pricetag-outline" size={12} color={C.warning} />
+                          <Text style={[styles.editSectionTitle, { color: C.warning }]}>Index / Topic</Text>
                         </View>
                         <TouchableOpacity
                           style={[styles.editInputFull, {
@@ -531,17 +555,17 @@ export default function ElectricianScreen() {
                             fontSize: 13, flex: 1,
                             color: editForm[`${prefix}index`] ? C.foreground : C.mutedForeground + '80',
                           }} numberOfLines={1}>
-                            {editForm[`${prefix}index`] ? fmtTopic(editForm[`${prefix}index`]) : 'Select topic...'}
+                            {editForm[`${prefix}index`] ? tLabel(editForm[`${prefix}index`]) : 'Select topic...'}
                           </Text>
                           <Ionicons name="chevron-down" size={16} color={C.mutedForeground} />
                         </TouchableOpacity>
                       </View>
 
                       {/* Hindi Section */}
-                      <View style={[styles.editSection, { backgroundColor: '#FEF3C708', borderColor: '#F59E0B20' }]}>
+                      <View style={[styles.editSection, { backgroundColor: C.warning + '08', borderColor: C.warning + '20' }]}>
                         <View style={styles.editSectionHeader}>
-                          <Ionicons name="language-outline" size={12} color="#F59E0B" />
-                          <Text style={[styles.editSectionTitle, { color: '#F59E0B' }]}>हिंदी (Hindi)</Text>
+                          <Ionicons name="language-outline" size={12} color={C.warning} />
+                          <Text style={[styles.editSectionTitle, { color: C.warning }]}>हिंदी (Hindi)</Text>
                         </View>
                         {[
                           { key: 'question', label: 'प्रश्न', multiline: true },
@@ -549,6 +573,7 @@ export default function ElectricianScreen() {
                           { key: 'b_hindi', label: 'B' },
                           { key: 'c_hindi', label: 'C' },
                           { key: 'd_hindi', label: 'D' },
+                          ...(row.e_hindi ? [{ key: 'e_hindi', label: 'E' }] : []),
                           { key: 'answer', label: 'उत्तर' },
                           { key: 'explanation', label: 'व्याख्या', multiline: true },
                         ].map(({ key, label, multiline }) => (
@@ -569,7 +594,7 @@ export default function ElectricianScreen() {
                       </View>
 
                       {/* English Section */}
-                      <View style={[styles.editSection, { backgroundColor: '#EEF2FF08', borderColor: '#6366F120' }]}>
+                      <View style={[styles.editSection, { backgroundColor: C.primary + '08', borderColor: C.primary + '20' }]}>
                         <View style={styles.editSectionHeader}>
                           <Ionicons name="language-outline" size={12} color={C.primary} />
                           <Text style={[styles.editSectionTitle, { color: C.primary }]}>English</Text>
@@ -580,6 +605,7 @@ export default function ElectricianScreen() {
                           { key: 'b_eng', label: 'B' },
                           { key: 'c_eng', label: 'C' },
                           { key: 'd_eng', label: 'D' },
+                          ...(row.e_engl ? [{ key: 'e_engl', label: 'E' }] : []),
                           { key: 'answer_en', label: 'Answer' },
                           { key: 'explaination_en', label: 'Explanation', multiline: true },
                         ].map(({ key, label, multiline }) => (
@@ -602,21 +628,25 @@ export default function ElectricianScreen() {
                       {/* Action Buttons */}
                       <View style={styles.editActions}>
                         <TouchableOpacity
-                          style={[styles.editSaveBtn, { opacity: editSaving ? 0.6 : 1 }]}
+                          style={[styles.editSaveBtn, { backgroundColor: C.success, opacity: editSaving ? 0.6 : 1 }]}
                           onPress={() => handleEditSave(row)} disabled={editSaving}
                         >
                           {editSaving ? (
-                            <Ionicons name="sync" size={15} color="#FFF" />
+                            <Ionicons name="sync" size={15} color={C.primaryForeground} />
                           ) : (
-                            <Ionicons name="checkmark-circle" size={15} color="#FFF" />
+                            <Ionicons name="checkmark-circle" size={15} color={C.primaryForeground} />
                           )}
-                          <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFF' }}>
+                          <Text style={{ fontSize: 13, fontWeight: '700', color: C.primaryForeground }}>
                             {editSaving ? '  Saving...' : '  Save & Send'}
                           </Text>
                         </TouchableOpacity>
-                        <TouchableOpacity style={styles.editUntagBtn} onPress={() => handleUntag(row)}>
-                          <Ionicons name="close-circle-outline" size={15} color="#F43F5E" />
-                          <Text style={{ fontSize: 12, fontWeight: '600', color: '#F43F5E' }}> Remove</Text>
+                        <TouchableOpacity
+                          style={[styles.editUntagBtn, { borderColor: C.destructive + '30', backgroundColor: C.destructive + '08' }]}
+                          onPress={() => handleUntag(row)}
+                          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                        >
+                          <Ionicons name="close-circle-outline" size={15} color={C.destructive} />
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: C.destructive }}> Remove</Text>
                         </TouchableOpacity>
                       </View>
                     </View>
@@ -625,6 +655,7 @@ export default function ElectricianScreen() {
               );
             })}
           </ScrollView>
+          </KeyboardAvoidingView>
         )}
 
         {/* Topic Picker Modal */}
@@ -633,29 +664,29 @@ export default function ElectricianScreen() {
             <View style={[styles.topicModalSheet, { backgroundColor: C.card, height: '65%' }]}>
               <View style={[styles.topicModalHeader, { borderBottomColor: C.border }]}>
                 <Text style={{ fontSize: 15, fontWeight: '700', color: C.foreground }}>Select Topic</Text>
-                <TouchableOpacity onPress={() => setTopicModalVisible(false)} style={{ padding: 4 }}>
+                <TouchableOpacity onPress={() => setTopicModalVisible(false)} style={{ padding: 4 }} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
                   <Ionicons name="close" size={22} color={C.mutedForeground} />
                 </TouchableOpacity>
               </View>
               <ScrollView contentContainerStyle={{ paddingBottom: 40 }} showsVerticalScrollIndicator>
-                {MODULES.map((mod) => (
+                {modules.map((mod) => (
                   <View key={mod.title}>
                     <View style={[styles.topicModalSection, { backgroundColor: mod.color + '10' }]}>
-                      <Ionicons name={mod.icon} size={13} color={mod.color} />
+                      <Ionicons name={mod.icon as any} size={13} color={mod.color} />
                       <Text style={{ fontSize: 11, fontWeight: '800', color: mod.color }}>{mod.title}</Text>
                     </View>
                     {mod.topics.map((topic) => {
                       const currentVal = editForm[topicModalPrefix] || '';
-                      const isSelected = currentVal === topic;
+                      const isSelected = currentVal === topic.raw;
                       return (
                         <TouchableOpacity
-                          key={topic}
+                          key={topic.raw}
                           style={[styles.topicModalItem, {
                             backgroundColor: isSelected ? mod.color + '15' : 'transparent',
                             borderLeftColor: isSelected ? mod.color : 'transparent',
                           }]}
                           onPress={() => {
-                            updateEditField(topicModalPrefix, topic);
+                            updateEditField(topicModalPrefix, topic.raw);
                             setTopicModalVisible(false);
                           }}
                           activeOpacity={0.6}
@@ -663,7 +694,7 @@ export default function ElectricianScreen() {
                           <Text style={{
                             fontSize: 13, fontWeight: isSelected ? '700' : '500',
                             color: isSelected ? mod.color : C.foreground, flex: 1,
-                          }} numberOfLines={1}>{fmtTopic(topic)}</Text>
+                          }} numberOfLines={1}>{topic.label}</Text>
                           {isSelected && <Ionicons name="checkmark-circle" size={16} color={mod.color} />}
                         </TouchableOpacity>
                       );
@@ -682,15 +713,15 @@ export default function ElectricianScreen() {
   if (loading) {
     return (
       <View style={[styles.container, { backgroundColor: C.background }]}>
-        <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border }]}>
+        <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border, paddingTop: insets.top + Spacing.sm }]}>
           <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
             <Ionicons name="arrow-back" size={24} color={C.foreground} />
           </TouchableOpacity>
           <Text style={[styles.headerTitle, { color: C.foreground }]}>Electrician</Text>
-          <View style={{ width: 36 }} />
+          <View style={{ width: 44 }} />
         </View>
         <View style={styles.center}>
-          <ActivityIndicator size="large" color="#F59E0B" />
+          <ActivityIndicator size="large" color={C.warning} />
           <Text style={{ fontSize: 13, color: C.mutedForeground, marginTop: 8 }}>Loading...</Text>
         </View>
       </View>
@@ -701,32 +732,32 @@ export default function ElectricianScreen() {
   if (!hasData) {
     return (
       <View style={[styles.container, { backgroundColor: C.background }]}>
-        <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border }]}>
+        <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border, paddingTop: insets.top + Spacing.sm }]}>
           <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
             <Ionicons name="arrow-back" size={24} color={C.foreground} />
           </TouchableOpacity>
           <Text style={[styles.headerTitle, { color: C.foreground }]}>Electrician</Text>
-          <View style={{ width: 36 }} />
+          <View style={{ width: 44 }} />
         </View>
         <View style={styles.center}>
-          <View style={[styles.logoOuter, { backgroundColor: '#F59E0B10' }]}>
-            <View style={[styles.logoInner, { backgroundColor: '#F59E0B18', overflow: 'hidden' }]}>
+          <View style={[styles.logoOuter, { backgroundColor: C.warning + '10' }]}>
+            <View style={[styles.logoInner, { backgroundColor: C.warning + '18', overflow: 'hidden' }]}>
               <Image source={require('../assets/exam-forge-transparant.png')} style={{ width: 72, height: 72, resizeMode: 'contain' }} />
             </View>
           </View>
           <Text style={[styles.title, { color: C.foreground }]}>N8N Data Fetcher</Text>
           <Text style={[styles.subtitle, { color: C.mutedForeground }]}>Fetch MCQ questions from your{'\n'}N8N workflow</Text>
           {!webhookUrl && (
-            <TouchableOpacity style={[styles.setupBtn, { backgroundColor: '#EF4444' }]} onPress={() => router.push('/n8n')}>
-              <Ionicons name="settings-outline" size={16} color="#FFF" />
-              <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFF' }}>  Setup Webhook</Text>
+            <TouchableOpacity style={[styles.setupBtn, { backgroundColor: C.destructive }]} onPress={() => router.push('/n8n')}>
+              <Ionicons name="settings-outline" size={16} color={C.primaryForeground} />
+              <Text style={{ fontSize: 13, fontWeight: '700', color: C.primaryForeground }}>  Setup Webhook</Text>
             </TouchableOpacity>
           )}
           {webhookUrl && (
-            <TouchableOpacity style={[styles.fetchBtn, { backgroundColor: '#F59E0B', opacity: fetching ? 0.5 : 1 }]}
+            <TouchableOpacity style={[styles.fetchBtn, { backgroundColor: C.warning, opacity: fetching ? 0.5 : 1 }]}
               onPress={handleFetch} disabled={fetching}>
-              {fetching ? <ActivityIndicator size="small" color="#FFF" /> : <Ionicons name="cloud-download-outline" size={20} color="#FFF" />}
-              <Text style={{ fontSize: 15, fontWeight: '700', color: '#FFF' }}>{fetching ? '  Fetching...' : '  Fetch Data'}</Text>
+              {fetching ? <ActivityIndicator size="small" color={C.primaryForeground} /> : <Ionicons name="cloud-download-outline" size={20} color={C.primaryForeground} />}
+              <Text style={{ fontSize: 15, fontWeight: '700', color: C.primaryForeground }}>{fetching ? '  Fetching...' : '  Fetch Data'}</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -737,34 +768,34 @@ export default function ElectricianScreen() {
   // ─── Has Data: Modules ───
   return (
     <View style={[styles.container, { backgroundColor: C.background }]}>
-      <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border }]}>
+      <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border, paddingTop: insets.top + Spacing.sm }]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
           <Ionicons name="arrow-back" size={24} color={C.foreground} />
         </TouchableOpacity>
         <Text style={[styles.headerTitle, { color: C.foreground }]}>Electrician</Text>
-        <TouchableOpacity onPress={handleEditOpen} style={{ padding: Spacing.xs }}>
-          <Ionicons name="pencil-outline" size={20} color="#F59E0B" />
+        <TouchableOpacity onPress={handleEditOpen} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+          <Ionicons name="pencil-outline" size={20} color={C.warning} />
         </TouchableOpacity>
       </View>
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         {/* Stats */}
         <View style={styles.statsRow}>
-          <View style={[styles.statCard, { backgroundColor: '#F59E0B10', borderColor: '#F59E0B25' }]}>
-            <View style={[styles.statIcon, { backgroundColor: '#F59E0B18' }]}>
-              <Ionicons name="document-text-outline" size={20} color="#F59E0B" />
+          <View style={[styles.statCard, { backgroundColor: C.warning + '10', borderColor: C.warning + '25' }]}>
+            <View style={[styles.statIcon, { backgroundColor: C.warning + '18' }]}>
+              <Ionicons name="document-text-outline" size={20} color={C.warning} />
             </View>
             <View>
-              <Text style={[styles.statNum, { color: '#F59E0B' }]}>{totalCount.toLocaleString()}</Text>
+              <Text style={[styles.statNum, { color: C.warning }]}>{totalCount.toLocaleString()}</Text>
               <Text style={[styles.statLbl, { color: C.mutedForeground }]}>Questions</Text>
             </View>
           </View>
-          <View style={[styles.statCard, { backgroundColor: '#8B5CF610', borderColor: '#8B5CF625' }]}>
-            <View style={[styles.statIcon, { backgroundColor: '#8B5CF618' }]}>
-              <Ionicons name="folder-open-outline" size={20} color="#8B5CF6" />
+          <View style={[styles.statCard, { backgroundColor: C.primary + '10', borderColor: C.primary + '25' }]}>
+            <View style={[styles.statIcon, { backgroundColor: C.primary + '18' }]}>
+              <Ionicons name="folder-open-outline" size={20} color={C.primary} />
             </View>
             <View>
-              <Text style={[styles.statNum, { color: '#8B5CF6' }]}>{topicCount}</Text>
+              <Text style={[styles.statNum, { color: C.primary }]}>{topicCount}</Text>
               <Text style={[styles.statLbl, { color: C.mutedForeground }]}>Topics</Text>
             </View>
           </View>
@@ -772,22 +803,22 @@ export default function ElectricianScreen() {
 
         {/* Actions */}
         <View style={styles.actionRow}>
-          <TouchableOpacity style={[styles.actionBtn, { backgroundColor: '#F59E0B', opacity: fetching ? 0.5 : 1 }]}
+          <TouchableOpacity style={[styles.actionBtn, { backgroundColor: C.warning, opacity: fetching ? 0.5 : 1 }]}
             onPress={handleFetch} disabled={fetching}>
-            {fetching ? <ActivityIndicator size="small" color="#FFF" /> : <Ionicons name="cloud-download-outline" size={14} color="#FFF" />}
-            <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFF' }}>{fetching ? '  Syncing...' : '  Re-fetch'}</Text>
+            {fetching ? <ActivityIndicator size="small" color={C.primaryForeground} /> : <Ionicons name="cloud-download-outline" size={14} color={C.primaryForeground} />}
+            <Text style={{ fontSize: 12, fontWeight: '700', color: C.primaryForeground }}>{fetching ? '  Syncing...' : '  Re-fetch'}</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={[styles.actionBtn, { backgroundColor: '#F43F5E12', borderColor: '#F43F5E30', opacity: clearing ? 0.5 : 1 }]}
+          <TouchableOpacity style={[styles.actionBtn, { backgroundColor: C.destructive + '12', borderColor: C.destructive + '30', opacity: clearing ? 0.5 : 1 }]}
             onPress={handleClear} disabled={clearing}>
-            {clearing ? <ActivityIndicator size="small" color="#F43F5E" /> : <Ionicons name="trash-outline" size={14} color="#F43F5E" />}
-            <Text style={{ fontSize: 12, fontWeight: '700', color: '#F43F5E' }}>{clearing ? '  Clearing...' : '  Clear'}</Text>
+            {clearing ? <ActivityIndicator size="small" color={C.destructive} /> : <Ionicons name="trash-outline" size={14} color={C.destructive} />}
+            <Text style={{ fontSize: 12, fontWeight: '700', color: C.destructive }}>{clearing ? '  Clearing...' : '  Clear'}</Text>
           </TouchableOpacity>
         </View>
 
         {/* Modules */}
-        {MODULES.map((mod) => {
+        {modules.map((mod) => {
           const modTopics = mod.topics
-            .map((t) => ({ name: t, count: topicMap[t] || 0 }))
+            .map((t) => ({ raw: t.raw, label: t.label, count: topicMap[t.raw] || 0 }))
             .filter((t) => t.count > 0);
           if (modTopics.length === 0) return null;
           const totalQ = modTopics.reduce((s, t) => s + t.count, 0);
@@ -795,7 +826,7 @@ export default function ElectricianScreen() {
             <View key={mod.title} style={styles.moduleSection}>
               <View style={[styles.moduleHeader, { backgroundColor: mod.color + '0D', borderLeftColor: mod.color }]}>
                 <View style={[styles.moduleIconBox, { backgroundColor: mod.color + '20' }]}>
-                  <Ionicons name={mod.icon} size={16} color={mod.color} />
+                  <Ionicons name={mod.icon as any} size={16} color={mod.color} />
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.moduleTitle, { color: mod.color }]}>{mod.title}</Text>
@@ -804,14 +835,14 @@ export default function ElectricianScreen() {
               </View>
               <View style={styles.topicGrid}>
                 {modTopics.map((topic) => (
-                  <TouchableOpacity key={topic.name}
+                  <TouchableOpacity key={topic.raw}
                     style={[styles.topicCard, { backgroundColor: C.card, borderColor: C.border }]}
-                    onPress={() => handleTopicPress(topic.name)} activeOpacity={0.7}>
+                    onPress={() => handleTopicPress(topic.raw)} activeOpacity={0.7}>
                     <View style={[styles.topicIconWrap, { backgroundColor: mod.color + '15' }]}>
-                      <Ionicons name={mod.icon} size={14} color={mod.color} />
+                      <Ionicons name={mod.icon as any} size={14} color={mod.color} />
                     </View>
                     <Text style={[styles.topicName, { color: C.foreground }]} numberOfLines={1}>
-                      {fmtTopic(topic.name)}
+                      {topic.label}
                     </Text>
                     <View style={[styles.topicBadge, { backgroundColor: mod.color + '18' }]}>
                       <Text style={{ fontSize: 10, fontWeight: '800', color: mod.color }}>{topic.count}</Text>
@@ -825,7 +856,7 @@ export default function ElectricianScreen() {
 
         {/* Unknown topics */}
         {(() => {
-          const knownSet = new Set(MODULES.flatMap(m => m.topics));
+          const knownSet = new Set(modules.flatMap(m => m.topics.map(t => t.raw)));
           const unknown = Object.entries(topicMap).filter(([k]) => !knownSet.has(k));
           if (unknown.length === 0) return null;
           return (
@@ -866,10 +897,10 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   header: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingTop: Platform.OS === 'ios' ? 50 : 0, paddingBottom: Spacing.sm,
+    paddingTop: Spacing.sm, paddingBottom: Spacing.sm,
     paddingHorizontal: Spacing.md, borderBottomWidth: 1,
   },
-  backBtn: { padding: Spacing.xs, width: 40, alignItems: 'center' },
+  backBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   headerTitle: { fontSize: FontSize.lg, fontWeight: '700', flex: 1, textAlign: 'center' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: Spacing.xxxl, gap: Spacing.lg },
   scrollContent: { padding: Spacing.md, paddingBottom: 40 },
@@ -996,12 +1027,11 @@ const styles = StyleSheet.create({
   editSaveBtn: {
     flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
     paddingVertical: Spacing.md - 1, borderRadius: BorderRadius.lg,
-    backgroundColor: '#10B981',
   },
   editUntagBtn: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
     paddingVertical: Spacing.md - 1, paddingHorizontal: Spacing.md,
-    borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: '#F43F5E30', backgroundColor: '#F43F5E08',
+    borderRadius: BorderRadius.lg, borderWidth: 1,
   },
   editSuccessBanner: {
     flexDirection: 'row', alignItems: 'center', paddingVertical: Spacing.sm,

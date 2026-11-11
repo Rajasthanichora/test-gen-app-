@@ -64,6 +64,7 @@ assets/examforge 2.png
 .agents/
 .codex/
 .graphify/
+.claude/
 docs/
 
 # Backup and temp source files

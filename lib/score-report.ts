@@ -2,18 +2,10 @@
  * Generate a self-contained HTML score report for test results.
  */
 import { TestResult } from './types';
-
-function getGrade(pct: number): { grade: string; color: string; msg: string } {
-  if (pct >= 90) return { grade: 'A+', color: '#10B981', msg: 'Outstanding!' };
-  if (pct >= 80) return { grade: 'A', color: '#10B981', msg: 'Excellent!' };
-  if (pct >= 70) return { grade: 'B', color: '#6366F1', msg: 'Good Job!' };
-  if (pct >= 60) return { grade: 'C', color: '#F59E0B', msg: 'Keep Practicing!' };
-  if (pct >= 50) return { grade: 'D', color: '#F59E0B', msg: 'Needs Improvement' };
-  return { grade: 'F', color: '#F43F5E', msg: 'Try Again!' };
-}
+import { pct, grade } from './utils';
 
 function escapeHtml(text: string): string {
-  return text
+  return String(text ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -22,8 +14,9 @@ function escapeHtml(text: string): string {
 }
 
 export function generateScoreReport(result: TestResult): string {
-  const pct = Math.round((result.score / result.totalQuestions) * 100);
-  const grade = getGrade(pct);
+  const scorePct = pct(result.score, result.totalQuestions);
+  const g = grade(scorePct);
+  const gradeColor = { success: '#10B981', primary: '#6366F1', warning: '#F59E0B', destructive: '#F43F5E' }[g.tone];
   const incorrect = result.totalQuestions - result.score;
   const dateStr = new Date(result.date).toLocaleDateString('en-US', {
     month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -42,7 +35,7 @@ export function generateScoreReport(result: TestResult): string {
 
   const topicHtml = Object.entries(topicMap)
     .map(([topic, data]) => {
-      const tp = Math.round((data.correct / data.total) * 100);
+      const tp = pct(data.correct, data.total);
       return '<div class="topic-row"><span class="topic-name">'
         + escapeHtml(topic)
         + '</span><div class="topic-bar-bg"><div class="topic-bar" style="width:'
@@ -145,7 +138,7 @@ export function generateScoreReport(result: TestResult): string {
     + escapeHtml(result.name)
     + '</title>\n<style>' + css + '</style>\n</head>\n<body>\n<div class="container">'
     + '<div class="header"><h1>&#129514; ' + escapeHtml(result.name) + '</h1><div class="subtitle">' + dateStr + ' &#183; ' + result.totalQuestions + ' Questions</div></div>'
-    + '<div class="score-banner"><div class="score-pct" style="color:' + grade.color + '">' + pct + '%</div><div class="score-grade" style="color:' + grade.color + '">' + grade.grade + '</div><div class="score-msg" style="color:' + grade.color + '">' + grade.msg + '</div></div>'
+    + '<div class="score-banner"><div class="score-pct" style="color:' + gradeColor + '">' + scorePct + '%</div><div class="score-grade" style="color:' + gradeColor + '">' + g.letter + '</div><div class="score-msg" style="color:' + gradeColor + '">' + g.label + '</div></div>'
     + '<div class="stats-grid">'
     + '<div class="stat-card"><div class="stat-value">' + result.totalQuestions + '</div><div class="stat-label">Total Questions</div></div>'
     + '<div class="stat-card"><div class="stat-value" style="color:#10B981">' + result.score + '</div><div class="stat-label" style="color:#10B981">Correct</div></div>'

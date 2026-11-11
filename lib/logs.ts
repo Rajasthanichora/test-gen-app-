@@ -1,4 +1,4 @@
-﻿import { setItem, getItem } from './storage';
+import { setItem, getItem } from './storage';
 
 const LOG_KEY = 'examforge_shared_logs';
 

@@ -4,22 +4,25 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import { Paths, File } from 'expo-file-system';
-import { useTheme, FontSize, Spacing, BorderRadius } from '../lib/theme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useTheme, FontSize, Spacing, BorderRadius, HIT_SIZE } from '../lib/theme';
 import { Difficulty, Language, SavedDocument } from '../lib/types';
 import { generateUniqueId } from '../lib/utils';
 import { AppStorage, getItem, setItem } from '../lib/storage';
 import { persistLog, getPersistedLogs, clearPersistedLogs, LogCategory, LOG_COLORS, LOG_LABELS } from '../lib/logs';
 import type { LogEntry } from '../lib/logs';
+import { KNOWN_SUBJECTS } from '../lib/known-subjects';
 import SavedDocumentsComponent from '../components/SavedDocuments';
+import TopicMapEditor from '../components/TopicMapEditor';
 
 export default function SettingsScreen() {
   const router = useRouter();
-  const { isDark, colors, toggleTheme, mode } = useTheme();
+  const { isDark, colors, setThemeMode } = useTheme();
   const C = colors;
+  const insets = useSafeAreaInsets();
   const logsRef = useRef<ScrollView>(null);
 
   // Notification states
-  const [pushEnabled, setPushEnabled] = useState(false);
   const [fullscreenEnabled, setFullscreenEnabled] = useState(false);
 
   // Data management states
@@ -36,6 +39,9 @@ export default function SettingsScreen() {
   // Logs state
   const [appLogs, setAppLogs] = useState<LogEntry[]>([]);
   const [showLogs, setShowLogs] = useState(false);
+
+  // Know section state
+  const [knowOpen, setKnowOpen] = useState(false);
 
   // Log helper
   const logAction = (text: string, color?: string) => {
@@ -104,11 +110,11 @@ export default function SettingsScreen() {
       await AppStorage.removeOpenRouterKey();
       await AppStorage.removeGeminiKey();
       setApiKeyDeleted(true);
-      logAction('API keys reset: OpenRouter and Gemini keys removed.', '#F43F5E');
+      logAction('API keys reset: OpenRouter and Gemini keys removed.', C.destructive);
       setTimeout(() => setApiKeyDeleted(false), 3000);
     } catch (err) {
       Alert.alert('Error', 'Failed to reset API keys');
-      logAction('Failed to reset API keys.', '#F43F5E');
+      logAction('Failed to reset API keys.', C.destructive);
     }
   };
 
@@ -127,7 +133,7 @@ export default function SettingsScreen() {
       setItem('examforge_ai_saved_documents', JSON.stringify(updated)).catch(() => {});
       return updated;
     });
-    logAction(`Document saved: "${doc.name}" (${(doc.size / 1024).toFixed(1)} KB)`, '#10B981');
+    logAction(`Document saved: "${doc.name}" (${(doc.size / 1024).toFixed(1)} KB)`, C.success);
   }, []);
 
   const handleRemoveDocument = useCallback((docId: string) => {
@@ -137,7 +143,7 @@ export default function SettingsScreen() {
       const updated = prev.filter(d => d.id !== docId);
       // Persist removal to AsyncStorage
       setItem('examforge_ai_saved_documents', JSON.stringify(updated)).catch(() => {});
-      if (doc) logAction(`Document removed: "${doc.name}"`, '#F43F5E');
+      if (doc) logAction(`Document removed: "${doc.name}"`, C.destructive);
       return updated;
     });
     setAiSelectedDocIds(prev => prev.filter(id => id !== docId));
@@ -149,22 +155,22 @@ export default function SettingsScreen() {
     // Persist selection
     setItem('examforge_ai_selected_doc_ids', JSON.stringify(ids)).catch(() => {});
     if (docs.length > 0) {
-      logAction(`${docs.length} document(s) selected for AI test config.`, '#10B981');
-      docs.forEach(doc => logAction(`  ? Selected: "${doc.name}"`, '#10B981'));
+      logAction(`${docs.length} document(s) selected for AI test config.`, C.success);
+      docs.forEach(doc => logAction(`  ✓ Selected: "${doc.name}"`, C.success));
     } else {
-      logAction('All documents deselected for AI test config.', '#F59E0B');
+      logAction('All documents deselected for AI test config.', C.warning);
     }
   }, []);
 
   const handleSaveNotes = async () => {
     if (!aiNotes.trim()) return;
-    logAction('Saving pasted notes...', '#10B981');
+    logAction('Saving pasted notes...', C.success);
     handleSaveDocument({
       name: `Notes - ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`,
       content: aiNotes,
       size: aiNotes.length,
     });
-    logAction('Notes saved to document list.', '#10B981');
+    logAction('Notes saved to document list.', C.success);
 
     try {
       await setItem('examforge_ai_config_notes', aiNotes);
@@ -172,9 +178,9 @@ export default function SettingsScreen() {
       await setItem('examforge_ai_config_count', String(aiCount));
       await setItem('examforge_ai_selected_doc_ids', JSON.stringify(aiSelectedDocIds));
       await setItem('examforge_ai_saved_documents', JSON.stringify(aiSavedDocuments));
-      logAction('Notes + config saved for home screen pickup.', '#10B981');
+      logAction('Notes + config saved for home screen pickup.', C.success);
     } catch (e) {
-      logAction('Failed to save config alongside notes.', '#F59E0B');
+      logAction('Failed to save config alongside notes.', C.warning);
     }
 
     // Export as a text file for persistence
@@ -191,24 +197,24 @@ export default function SettingsScreen() {
         a.click();
         window.document.body.removeChild(a);
         URL.revokeObjectURL(url);
-        logAction(`Notes exported to file: ${fileName} (downloaded via browser)`, '#10B981');
+        logAction(`Notes exported to file: ${fileName} (downloaded via browser)`, C.success);
       } else {
         // Native: use expo-file-system with txt format
         try {
           const noteFile = new File(Paths.document, fileName);
           await noteFile.write(aiNotes);
-          logAction(`Notes exported to file: ${fileName} (TXT format)`, '#10B981');
+          logAction(`Notes exported to file: ${fileName} (TXT format)`, C.success);
         } catch (nativeErr) {
           // expo-file-system may not be available on all platforms
-          logAction('File export not available on this platform (notes saved to document list).', '#F59E0B');
+          logAction('File export not available on this platform (notes saved to document list).', C.warning);
         }
       }
     } catch (err) {
-      logAction('Notes saved as document but file export had an issue.', '#F59E0B');
+      logAction('Notes saved as document but file export had an issue.', C.warning);
     }
     Alert.alert('Saved', 'Notes saved as document.');
     setAiNotes('');
-    logAction('Notes save complete. Input cleared.', '#10B981');
+    logAction('Notes save complete. Input cleared.', C.success);
   };
 
   const handleBrowseFiles = useCallback(async () => {
@@ -227,18 +233,18 @@ export default function SettingsScreen() {
         content: text,
         size: file.size ?? text.length,
       });
-      logAction(`File uploaded: "${file.name}" (${((file.size ?? text.length) / 1024).toFixed(1)} KB)`, '#10B981');
+      logAction(`File uploaded: "${file.name}" (${((file.size ?? text.length) / 1024).toFixed(1)} KB)`, C.success);
       Alert.alert('Uploaded', `"${file.name}" has been saved as a reference document.`);
     } catch (err) {
       Alert.alert('Error', 'Failed to pick document. Please try again.');
-      logAction('File upload failed.', '#F43F5E');
+      logAction('File upload failed.', C.destructive);
     }
   }, [handleSaveDocument]);
 
   return (
     <View style={[styles.container, { backgroundColor: C.background }]}>
       {/* Header */}
-      <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border }]}>
+      <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border, paddingTop: insets.top + Spacing.sm }]}>
         <View style={styles.headerLeft}>
           <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
             <Ionicons name="arrow-back" size={22} color={C.foreground} />
@@ -279,7 +285,7 @@ export default function SettingsScreen() {
                   styles.themeOption,
                   !isDark && [styles.themeOptionActive, { backgroundColor: C.primary }],
                 ]}
-                onPress={() => mode === 'dark' && toggleTheme()}
+                onPress={() => setThemeMode('light')}
               >
                 <Ionicons
                   name="sunny"
@@ -300,7 +306,7 @@ export default function SettingsScreen() {
                   styles.themeOption,
                   isDark && [styles.themeOptionActive, { backgroundColor: C.primary }],
                 ]}
-                onPress={() => mode === 'light' && toggleTheme()}
+                onPress={() => setThemeMode('dark')}
               >
                 <Ionicons
                   name="moon"
@@ -322,8 +328,8 @@ export default function SettingsScreen() {
           {/* Full-Screen Mode */}
           <View style={[styles.card, { backgroundColor: C.card, borderColor: C.border }]}>
             <View style={[styles.sectionHeader, { borderBottomColor: C.border }]}>
-              <View style={[styles.iconBox, { backgroundColor: '#6366F1' + '15' }]}>
-                <Ionicons name="scan-outline" size={20} color="#6366F1" />
+              <View style={[styles.iconBox, { backgroundColor: C.primary + '15' }]}>
+                <Ionicons name="scan-outline" size={20} color={C.primary} />
               </View>
               <Text style={[styles.sectionTitle, { color: C.foreground }]}>Full-Screen Mode</Text>
             </View>
@@ -335,12 +341,12 @@ export default function SettingsScreen() {
                 </Text>
               </View>
               <TouchableOpacity
-                style={[styles.customToggle, fullscreenEnabled ? { backgroundColor: '#10B981' } : { backgroundColor: C.muted, borderColor: C.border }]}
+                style={[styles.customToggle, fullscreenEnabled ? { backgroundColor: C.success } : { backgroundColor: C.muted, borderColor: C.border }]}
                 onPress={async () => {
                   const newVal = !fullscreenEnabled;
                   setFullscreenEnabled(newVal);
                   await setItem('examforge_fullscreen_mode', newVal ? 'true' : 'false');
-                  logAction(`Full-screen mode: ${newVal ? 'ON' : 'OFF'}`, newVal ? '#10B981' : '#F59E0B');
+                  logAction(`Full-screen mode: ${newVal ? 'ON' : 'OFF'}`, newVal ? C.success : C.warning);
                 }}
               >
                 <View style={[styles.customToggleDot, fullscreenEnabled ? { transform: [{ translateX: 16 }] } : {}]} />
@@ -370,8 +376,8 @@ export default function SettingsScreen() {
           style={[styles.menuCard, { backgroundColor: C.card, borderColor: C.border }]}
           onPress={() => router.push('/n8n')}
         >
-          <View style={[styles.iconBox, { backgroundColor: '#EF4444' + '15' }]}>
-            <Ionicons name="git-network-outline" size={20} color="#EF4444" />
+          <View style={[styles.iconBox, { backgroundColor: C.destructive + '15' }]}>
+            <Ionicons name="git-network-outline" size={20} color={C.destructive} />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={[styles.menuTitle, { color: C.foreground }]}>N8N</Text>
@@ -384,10 +390,10 @@ export default function SettingsScreen() {
 
         {/* AI Test Configuration */}
         <View style={[styles.card, { backgroundColor: C.card, borderColor: C.border }]}>
-          <TouchableOpacity style={[styles.sectionHeader, { borderBottomColor: C.border }]} onPress={() => { setAiTestOpen(!aiTestOpen); logAction(aiTestOpen ? 'Collapsed AI Test Configuration' : 'Expanded AI Test Configuration', '#10B981'); }}>
+          <TouchableOpacity style={[styles.sectionHeader, { borderBottomColor: C.border }]} onPress={() => { setAiTestOpen(!aiTestOpen); logAction(aiTestOpen ? 'Collapsed AI Test Configuration' : 'Expanded AI Test Configuration', C.success); }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.md, flex: 1 }}>
-              <View style={[styles.iconBox, { backgroundColor: '#10B981' + '15' }]}>
-                <Ionicons name="sparkles-outline" size={20} color="#10B981" />
+              <View style={[styles.iconBox, { backgroundColor: C.success + '15' }]}>
+                <Ionicons name="sparkles-outline" size={20} color={C.success} />
               </View>
               <Text style={[styles.sectionTitle, { color: C.foreground }]}>AI Test Configuration</Text>
             </View>
@@ -440,7 +446,7 @@ export default function SettingsScreen() {
                   onChangeText={setAiNotes}
                   textAlignVertical="top"
                   onBlur={() => {
-                    if (aiNotes.trim()) logAction(`Notes updated (${aiNotes.length} chars)`, '#10B981');
+                    if (aiNotes.trim()) logAction(`Notes updated (${aiNotes.length} chars)`, C.success);
                   }}
                 />
               </View>
@@ -465,7 +471,7 @@ export default function SettingsScreen() {
                 <View style={[styles.enhancedPillRow, { backgroundColor: C.muted, borderColor: C.border }]}>
                   {DIFFICULTIES.map(d => {
                     const isActive = aiDifficulty === d;
-                    const colors = d === 'easy' ? '#10B981' : d === 'medium' ? '#F59E0B' : '#F43F5E';
+                    const colors = d === 'easy' ? C.success : d === 'medium' ? C.warning : C.destructive;
                     return (
                       <TouchableOpacity
                         key={d}
@@ -473,7 +479,7 @@ export default function SettingsScreen() {
                           styles.enhancedPill,
                           isActive && { backgroundColor: colors + '15', borderColor: colors, borderWidth: 1.5 },
                         ]}
-                        onPress={() => { setAiDifficulty(d); logAction(`AI difficulty changed to: ${d}`, '#F59E0B'); }}
+                        onPress={() => { setAiDifficulty(d); logAction(`AI difficulty changed to: ${d}`, C.warning); }}
                       >
                         <Ionicons
                           name={d === 'easy' ? 'leaf-outline' : d === 'medium' ? 'trending-up-outline' : 'flame-outline'}
@@ -514,7 +520,7 @@ export default function SettingsScreen() {
                   {/* Preset chips with custom input */}
                   <View style={{ flexDirection: 'row', gap: Spacing.xs, flexWrap: 'wrap', alignItems: 'center' }}>
                     {[5, 10, 20, 30, 50, 75, 100, 150, 200].map(n => (
-                      <TouchableOpacity key={n} onPress={() => { setAiCount(n); logAction(`AI question count set to: ${n}`, '#F59E0B'); }}
+                      <TouchableOpacity key={n} onPress={() => { setAiCount(n); logAction(`AI question count set to: ${n}`, C.warning); }}
                         style={{
                           paddingVertical: Spacing.sm, paddingHorizontal: Spacing.md,
                           borderRadius: BorderRadius.md, borderWidth: 1,
@@ -551,33 +557,33 @@ export default function SettingsScreen() {
               <TouchableOpacity style={[styles.enhancedSaveBtn, { backgroundColor: C.primary }]}
                 onPress={async () => {
                   try {
-                    logAction('Saving AI Test Configuration...', '#10B981');
+                    logAction('Saving AI Test Configuration...', C.success);
                     await setItem('examforge_ai_config_difficulty', aiDifficulty);
                     await setItem('examforge_ai_config_count', String(aiCount));
                     if (aiNotes.trim()) {
                       await setItem('examforge_ai_config_notes', aiNotes);
-                      logAction(`Saved pasted notes (${aiNotes.length} chars).`, '#10B981');
+                      logAction(`Saved pasted notes (${aiNotes.length} chars).`, C.success);
                     }
                     // Persist selected document IDs
                     if (aiSelectedDocIds.length > 0) {
                       await setItem('examforge_ai_selected_doc_ids', JSON.stringify(aiSelectedDocIds));
-                      logAction(`AI Test Config saved: Difficulty=${aiDifficulty}, Count=${aiCount}, Docs=${aiSelectedDocIds.length} selected`, '#10B981');
+                      logAction(`AI Test Config saved: Difficulty=${aiDifficulty}, Count=${aiCount}, Docs=${aiSelectedDocIds.length} selected`, C.success);
                       // Log each selected doc
                       aiSelectedDocIds.forEach(docId => {
                         const doc = aiSavedDocuments.find(d => d.id === docId);
-                        if (doc) logAction(`  ? Applied settings to document: "${doc.name}"`, '#10B981');
+                        if (doc) logAction(`  ✓ Applied settings to document: "${doc.name}"`, C.success);
                       });
                     } else {
                       await setItem('examforge_ai_selected_doc_ids', '[]');
-                      logAction(`AI Test Config saved: Difficulty=${aiDifficulty}, Count=${aiCount} (no documents selected)`, '#10B981');
+                      logAction(`AI Test Config saved: Difficulty=${aiDifficulty}, Count=${aiCount} (no documents selected)`, C.success);
                     }
                     // Persist saved documents list
                     await setItem('examforge_ai_saved_documents', JSON.stringify(aiSavedDocuments));
-                    logAction(`Saved ${aiSavedDocuments.length} document(s) in storage.`, '#10B981');
+                    logAction(`Saved ${aiSavedDocuments.length} document(s) in storage.`, C.success);
                     Alert.alert('Saved', 'AI Test Configuration saved successfully. Settings will apply when generating tests.');
                   } catch {
                     Alert.alert('Error', 'Failed to save settings');
-                    logAction('Failed to save AI Test Configuration.', '#F43F5E');
+                    logAction('Failed to save AI Test Configuration.', C.destructive);
                   }
                 }}>
                 <View style={styles.saveBtnInner}>
@@ -592,10 +598,10 @@ export default function SettingsScreen() {
 
         {/* Manual Test Configuration */}
         <View style={[styles.card, { backgroundColor: C.card, borderColor: C.border }]}>
-          <TouchableOpacity style={[styles.sectionHeader, { borderBottomColor: C.border }]} onPress={() => { setManualTestOpen(!manualTestOpen); logAction(manualTestOpen ? 'Collapsed Manual Test Configuration' : 'Expanded Manual Test Configuration', '#8B5CF6'); }}>
+          <TouchableOpacity style={[styles.sectionHeader, { borderBottomColor: C.border }]} onPress={() => { setManualTestOpen(!manualTestOpen); logAction(manualTestOpen ? 'Collapsed Manual Test Configuration' : 'Expanded Manual Test Configuration', C.primary); }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.md, flex: 1 }}>
-              <View style={[styles.iconBox, { backgroundColor: '#8B5CF6' + '15' }]}>
-                <Ionicons name="code-slash-outline" size={20} color="#8B5CF6" />
+              <View style={[styles.iconBox, { backgroundColor: C.primary + '15' }]}>
+                <Ionicons name="code-slash-outline" size={20} color={C.primary} />
               </View>
               <Text style={[styles.sectionTitle, { color: C.foreground }]}>Manual Test Configuration</Text>
             </View>
@@ -613,18 +619,18 @@ export default function SettingsScreen() {
                     return (
                       <TouchableOpacity
                         key={lang.value}
-                        style={[styles.enhancedPill, isActive && { backgroundColor: '#8B5CF6' + '15', borderColor: '#8B5CF6', borderWidth: 1.5 }]}
-                        onPress={() => { setManualLanguage(lang.value); logAction(`Manual language changed to: ${lang.label}`, '#8B5CF6'); }}
+                        style={[styles.enhancedPill, isActive && { backgroundColor: C.primary + '15', borderColor: C.primary, borderWidth: 1.5 }]}
+                        onPress={() => { setManualLanguage(lang.value); logAction(`Manual language changed to: ${lang.label}`, C.primary); }}
                       >
                         <Ionicons
                           name={lang.value === 'english' ? 'language-outline' : lang.value === 'hindi' ? 'text-outline' : 'chatbubbles-outline'}
                           size={14}
-                          color={isActive ? '#8B5CF6' : C.mutedForeground}
+                          color={isActive ? C.primary : C.mutedForeground}
                         />
-                        <Text style={[styles.enhancedPillText, { color: isActive ? '#8B5CF6' : C.mutedForeground, fontWeight: isActive ? '700' : '500' }]}>
+                        <Text style={[styles.enhancedPillText, { color: isActive ? C.primary : C.mutedForeground, fontWeight: isActive ? '700' : '500' }]}>
                           {lang.label}
                         </Text>
-                        {isActive && <View style={[styles.pillActiveDot, { backgroundColor: '#8B5CF6' }]} />}
+                        {isActive && <View style={[styles.pillActiveDot, { backgroundColor: C.primary }]} />}
                       </TouchableOpacity>
                     );
                   })}
@@ -637,12 +643,12 @@ export default function SettingsScreen() {
                 <View style={[styles.enhancedPillRow, { backgroundColor: C.muted, borderColor: C.border }]}>
                   {DIFFICULTIES.map(d => {
                     const isActive = manualDifficulty === d;
-                    const colors = d === 'easy' ? '#10B981' : d === 'medium' ? '#F59E0B' : '#F43F5E';
+                    const colors = d === 'easy' ? C.success : d === 'medium' ? C.warning : C.destructive;
                     return (
                       <TouchableOpacity
                         key={d}
                         style={[styles.enhancedPill, isActive && { backgroundColor: colors + '15', borderColor: colors, borderWidth: 1.5 }]}
-                        onPress={() => { setManualDifficulty(d); logAction(`Manual difficulty changed to: ${d}`, '#8B5CF6'); }}
+                        onPress={() => { setManualDifficulty(d); logAction(`Manual difficulty changed to: ${d}`, C.primary); }}
                       >
                         <Ionicons
                           name={d === 'easy' ? 'leaf-outline' : d === 'medium' ? 'trending-up-outline' : 'flame-outline'}
@@ -663,8 +669,8 @@ export default function SettingsScreen() {
               <View>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                   <Text style={[styles.fieldLabel, { color: C.mutedForeground }]}>Question Count</Text>
-                  <View style={[styles.countBadge, { backgroundColor: '#8B5CF6' + '15' }]}>
-                    <Text style={[styles.countBadgeText, { color: '#8B5CF6' }]}>{manualCount}</Text>
+                  <View style={[styles.countBadge, { backgroundColor: C.primary + '15' }]}>
+                    <Text style={[styles.countBadgeText, { color: C.primary }]}>{manualCount}</Text>
                   </View>
                 </View>
                 <View style={[styles.countSliderContainer, { backgroundColor: C.muted, borderColor: C.border }]}>
@@ -672,22 +678,22 @@ export default function SettingsScreen() {
                   <View style={{ position: 'relative', height: 6, backgroundColor: C.border, borderRadius: 3 }}>
                     <View style={{
                       position: 'absolute', left: 0, top: 0, height: 6, borderRadius: 3,
-                      backgroundColor: '#8B5CF6', width: `${((manualCount - 1) / 199) * 100}%`,
+                      backgroundColor: C.primary, width: `${((manualCount - 1) / 199) * 100}%`,
                     }} />
                   </View>
                   {/* Quick preset chips */}
                   <View style={{ flexDirection: 'row', gap: Spacing.xs, flexWrap: 'wrap', alignItems: 'center' }}>
                     {[5, 10, 20, 30, 50, 75, 100, 150, 200].map(n => (
-                      <TouchableOpacity key={n} onPress={() => { setManualCount(n); logAction(`Manual count set to: ${n}`, '#8B5CF6'); }}
+                      <TouchableOpacity key={n} onPress={() => { setManualCount(n); logAction(`Manual count set to: ${n}`, C.primary); }}
                         style={{
                           paddingVertical: Spacing.sm, paddingHorizontal: Spacing.md,
                           borderRadius: BorderRadius.md, borderWidth: 1,
-                          borderColor: manualCount === n ? '#8B5CF6' : C.border,
-                          backgroundColor: manualCount === n ? '#8B5CF6' + '15' : 'transparent',
+                          borderColor: manualCount === n ? C.primary : C.border,
+                          backgroundColor: manualCount === n ? C.primary + '15' : 'transparent',
                         }}>
                         <Text style={{
                           fontSize: FontSize.sm, fontWeight: manualCount === n ? '700' : '600',
-                          color: manualCount === n ? '#8B5CF6' : C.mutedForeground,
+                          color: manualCount === n ? C.primary : C.mutedForeground,
                         }}>{n}</Text>
                       </TouchableOpacity>
                     ))}
@@ -704,7 +710,7 @@ export default function SettingsScreen() {
                         keyboardType="number-pad"
                         onChangeText={(t) => {
                           const v = parseInt(t, 10);
-                          if (!isNaN(v) && v >= 1 && v <= 200) { setManualCount(v); logAction(`Manual count custom: ${v}`, '#8B5CF6'); }
+                          if (!isNaN(v) && v >= 1 && v <= 200) { setManualCount(v); logAction(`Manual count custom: ${v}`, C.primary); }
                         }}
                       />
                     </View>
@@ -713,17 +719,17 @@ export default function SettingsScreen() {
               </View>
 
               {/* Save Settings - Enhanced */}
-              <TouchableOpacity style={[styles.enhancedSaveBtn, { backgroundColor: '#8B5CF6' }]}
+              <TouchableOpacity style={[styles.enhancedSaveBtn, { backgroundColor: C.primary }]}
                 onPress={async () => {
                   try {
                     await setItem('examforge_manual_config_language', manualLanguage);
                     await setItem('examforge_manual_config_difficulty', manualDifficulty);
                     await setItem('examforge_manual_config_count', String(manualCount));
-                    logAction(`Manual Test Config saved: Language=${manualLanguage}, Difficulty=${manualDifficulty}, Count=${manualCount}`, '#8B5CF6');
+                    logAction(`Manual Test Config saved: Language=${manualLanguage}, Difficulty=${manualDifficulty}, Count=${manualCount}`, C.primary);
                     Alert.alert('Saved', 'Manual Test Configuration saved successfully.');
                   } catch {
                     Alert.alert('Error', 'Failed to save settings');
-                    logAction('Failed to save Manual Test Configuration.', '#F43F5E');
+                    logAction('Failed to save Manual Test Configuration.', C.destructive);
                   }
                 }}>
                 <View style={styles.saveBtnInner}>
@@ -734,31 +740,6 @@ export default function SettingsScreen() {
               </TouchableOpacity>
             </View>
           )}
-        </View>
-
-        {/* Notifications */}
-        <View style={[styles.card, { backgroundColor: C.card, borderColor: C.border }]}>
-          <View style={[styles.sectionHeader, { borderBottomColor: C.border }]}>
-            <View style={[styles.iconBox, { backgroundColor: C.primary + '15' }]}>
-              <Ionicons name="notifications-outline" size={20} color={C.primary} />
-            </View>
-            <Text style={[styles.sectionTitle, { color: C.foreground }]} numberOfLines={1}>Notifications</Text>
-          </View>
-
-          <View style={styles.settingRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.settingLabel, { color: C.foreground }]}>Push Notifications</Text>
-              <Text style={[styles.settingDesc, { color: C.mutedForeground }]}>
-                Get notified about test results and updates
-              </Text>
-            </View>
-            <TouchableOpacity
-              style={[styles.customToggle, pushEnabled ? { backgroundColor: '#10B981' } : { backgroundColor: C.muted, borderColor: C.border }]}
-              onPress={() => setPushEnabled(!pushEnabled)}
-            >
-              <View style={[styles.customToggleDot, pushEnabled ? { transform: [{ translateX: 16 }] } : {}]} />
-            </TouchableOpacity>
-          </View>
         </View>
 
         {/* Data Management */}
@@ -810,9 +791,55 @@ export default function SettingsScreen() {
           </TouchableOpacity>
 
           {apiKeyDeleted && (
-            <View style={[styles.greenIndicator, { backgroundColor: '#10B981' + '12', borderColor: '#10B981' + '30' }]}>
-              <Ionicons name="checkmark-circle" size={16} color="#10B981" />
-              <Text style={[styles.greenText, { color: '#10B981' }]}>  API key deleted / removed</Text>
+            <View style={[styles.greenIndicator, { backgroundColor: C.success + '12', borderColor: C.success + '30' }]}>
+              <Ionicons name="checkmark-circle" size={16} color={C.success} />
+              <Text style={[styles.greenText, { color: C.success }]}>  API key deleted / removed</Text>
+            </View>
+          )}
+        </View>
+
+        {/* Know */}
+        <View style={[styles.card, { backgroundColor: C.card, borderColor: C.border }]}>
+          <TouchableOpacity style={[styles.sectionHeader, { borderBottomColor: C.border }]} onPress={() => setKnowOpen(!knowOpen)}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.md, flex: 1 }}>
+              <View style={[styles.iconBox, { backgroundColor: C.primary + '15' }]}>
+                <Ionicons name="bulb-outline" size={20} color={C.primary} />
+              </View>
+              <Text style={[styles.sectionTitle, { color: C.foreground }]}>Know</Text>
+            </View>
+            <Ionicons name={knowOpen ? "chevron-up" : "chevron-down"} size={20} color={C.mutedForeground} />
+          </TouchableOpacity>
+
+          {knowOpen && (
+            <View style={{ gap: Spacing.md, paddingTop: Spacing.md }}>
+              {/* Home Screen Subject Names */}
+              <View style={[styles.subSection, { borderColor: C.border }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
+                  <Ionicons name="grid-outline" size={16} color={C.primary} />
+                  <Text style={{ fontSize: FontSize.md, fontWeight: '600', color: C.foreground }}>Home Screen Subject Names</Text>
+                </View>
+                <Text style={{ fontSize: FontSize.xs, color: C.mutedForeground }}>
+                  Type these exact names in Add Subject to get their fixed color & icon
+                </Text>
+                <View style={styles.knownGrid}>
+                  {KNOWN_SUBJECTS.map(k => (
+                    <View
+                      key={k.name}
+                      style={[styles.knownChip, { backgroundColor: k.color + '15', borderColor: k.color + '40' }]}
+                    >
+                      <View style={[styles.knownIcon, { backgroundColor: k.color }]}>
+                        <Ionicons name={k.icon as any} size={14} color="#FFFFFF" />
+                      </View>
+                      <Text style={{ fontSize: FontSize.xs, fontWeight: '700', color: k.color }} numberOfLines={1}>{k.name}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+
+              {/* Built in Topic Names — index → tile label + module grouping */}
+              <View style={[styles.subSection, { borderColor: C.border }]}>
+                <TopicMapEditor />
+              </View>
             </View>
           )}
         </View>
@@ -846,14 +873,16 @@ export default function SettingsScreen() {
         <View style={[styles.card, { backgroundColor: C.card, borderColor: C.border }]}>
           <TouchableOpacity style={[styles.sectionHeader, { borderBottomColor: C.border }]} onPress={() => setShowLogs(!showLogs)}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.md, flex: 1 }}>
-              <View style={[styles.iconBox, { backgroundColor: '#1E293B' + '15' }]}>
-                <Ionicons name="terminal-outline" size={20} color={'#1E293B'} />
+              <View style={[styles.iconBox, { backgroundColor: C.primary + '15' }]}>
+                <Ionicons name="terminal-outline" size={20} color={C.primary} />
               </View>
               <Text style={[styles.sectionTitle, { color: C.foreground }]}>Application Logs</Text>
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
               {appLogs.length > 0 && (
-                <TouchableOpacity onPress={async () => { await clearPersistedLogs(); setAppLogs([]); }}>
+                <TouchableOpacity
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  onPress={async () => { await clearPersistedLogs(); setAppLogs([]); }}>
                   <Text style={{ fontSize: 10, color: C.destructive, fontWeight: '600' }}>Clear</Text>
                 </TouchableOpacity>
               )}
@@ -862,7 +891,7 @@ export default function SettingsScreen() {
           </TouchableOpacity>
 
           {showLogs && (
-            <View style={[styles.terminal, { backgroundColor: '#09090B', borderColor: '#27272A', maxHeight: 250 }]}>
+            <View style={[styles.terminal, { backgroundColor: '#09090B', borderColor: C.border, maxHeight: 250 }]}>
               <ScrollView ref={logsRef} style={{ maxHeight: 180 }} nestedScrollEnabled>
                 {appLogs.length === 0 ? (
                   <View style={{ padding: Spacing.md, alignItems: 'center' }}>
@@ -875,16 +904,17 @@ export default function SettingsScreen() {
                     <View key={i} style={styles.terminalLine}>
                       <Text style={[styles.terminalTime, { color: '#71717A' }]}>{log.time}</Text>
                       <Text style={[styles.terminalText, { color: log.color || '#D4D4D8' }]}>
-                        {log.category && <Text style={{ color: LOG_COLORS[log.category] || log.color, fontWeight: '700', fontSize: 9, letterSpacing: 1 }}>[{LOG_LABELS[log.category]}] </Text>}{log.screen ? <Text style={{ color: '#6366F1', fontWeight: '700' }}>[{log.screen.toUpperCase()}] </Text> : null}{log.text}
+                        {log.category && <Text style={{ color: LOG_COLORS[log.category] || log.color, fontWeight: '700', fontSize: 9, letterSpacing: 1 }}>[{LOG_LABELS[log.category]}] </Text>}{log.screen ? <Text style={{ color: C.primary, fontWeight: '700' }}>[{log.screen.toUpperCase()}] </Text> : null}{log.text}
                       </Text>
                     </View>
                   ))
                 )}
               </ScrollView>
               {appLogs.length > 0 && (
-                <View style={[styles.terminalFooter, { borderTopColor: '#27272A' }]}>
+                <View style={[styles.terminalFooter, { borderTopColor: C.border }]}>
                   <TouchableOpacity
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginRight: 12 }}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                     onPress={async () => {
                       try {
                         const logText = appLogs.map(l => '[' + l.time + '] [' + (l.screen || "app") + '] ' + l.text).join('\n');
@@ -895,8 +925,8 @@ export default function SettingsScreen() {
                         await Share.share({ title: 'Axam Logs', message: logText || 'No logs', url: uri });
                       } catch(e) {}
                     }}>
-                    <Ionicons name="share-outline" size={12} color="#6366F1" />
-                    <Text style={{ fontSize: 10, color: '#6366F1', fontWeight: '600', marginLeft: 4 }}>Export</Text>
+                    <Ionicons name="share-outline" size={12} color={C.primary} />
+                    <Text style={{ fontSize: 10, color: C.primary, fontWeight: '600', marginLeft: 4 }}>Export</Text>
                   </TouchableOpacity>
                   <Text style={{ fontSize: 10, color: '#71717A' }}>
                     {appLogs.length} log entries
@@ -917,7 +947,7 @@ export default function SettingsScreen() {
               End-to-End Local Encryption
             </Text>
             <Text style={[styles.noticeDesc, { color: C.mutedForeground }]}>
-              Your API keys are secured using AES-256 and stored exclusively on your device.
+              Your API keys are stored locally on this device (plain text, not encrypted). Don't share backup files, and revoke keys if a device is lost.
               Axam never transmits these credentials to our servers.
             </Text>
           </View>
@@ -936,7 +966,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.lg,
   },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
-  backBtn: { padding: Spacing.xs },
+  backBtn: { width: HIT_SIZE, height: HIT_SIZE, alignItems: 'center', justifyContent: 'center' },
   logo: {
     width: 36, height: 36, borderRadius: BorderRadius.md,
     alignItems: 'center', justifyContent: 'center',
@@ -985,6 +1015,17 @@ const styles = StyleSheet.create({
   },
   settingLabel: { fontSize: FontSize.md, fontWeight: '500' },
   settingDesc: { fontSize: FontSize.sm, marginTop: 2 },
+  knownGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm },
+  subSection: { gap: Spacing.sm, paddingBottom: Spacing.xs },
+  knownChip: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    paddingHorizontal: Spacing.sm, paddingVertical: Spacing.xs,
+    borderRadius: BorderRadius.md, borderWidth: 1,
+  },
+  knownIcon: {
+    width: 22, height: 22, borderRadius: 6,
+    alignItems: 'center', justifyContent: 'center',
+  },
   aboutRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   aboutLabel: { fontSize: FontSize.sm },
   aboutValue: { fontSize: FontSize.md, fontWeight: '500' },
@@ -1092,7 +1133,7 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.sm, paddingHorizontal: Spacing.md,
     borderRadius: BorderRadius.md, borderWidth: 1, borderColor: 'transparent',
   },
-  manualCountChipText: { fontSize: FontSize.sm, fontWeight: '600', color: '#8B5CF6' },
+  manualCountChipText: { fontSize: FontSize.sm, fontWeight: '600' },
   manualCountChipInput: {
     borderRadius: BorderRadius.md, borderWidth: 1,
     paddingVertical: Spacing.sm, paddingHorizontal: Spacing.md,

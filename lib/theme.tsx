@@ -1,7 +1,8 @@
 // ExamForge AI - Theme System
 // Supports Light & Dark modes matching HTML design specs
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import { useColorScheme } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const THEME_STORAGE_KEY = 'examforge_theme_mode';
@@ -102,8 +103,12 @@ export const BorderRadius = {
   full: 999,
 };
 
+/** Minimum touch target (Apple HIG / Material). Use for every tappable icon button. */
+export const HIT_SIZE = 44;
+
 // ─── Theme Context ───
-type ThemeMode = 'light' | 'dark';
+// mode: 'light' | 'dark' | 'system'  ('system' = follow OS; default on first launch)
+type ThemeMode = 'light' | 'dark' | 'system';
 
 interface ThemeContextType {
   isDark: boolean;
@@ -128,42 +133,58 @@ const ThemeContext = createContext<ThemeContextType>({
 });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [mode, setMode] = useState<ThemeMode>('dark');
+  const systemScheme = useColorScheme(); // 'light' | 'dark' | null
+  // null = nothing stored yet → follow system
+  const [mode, setMode] = useState<ThemeMode | null>(null);
 
   useEffect(() => {
     (async () => {
       try {
         const stored = await AsyncStorage.getItem(THEME_STORAGE_KEY);
-        if (stored === 'light' || stored === 'dark') {
+        if (stored === 'light' || stored === 'dark' || stored === 'system') {
           setMode(stored);
+        } else {
+          setMode('system');
         }
-      } catch {}
+      } catch {
+        setMode('system');
+      }
     })();
+  }, []);
+
+  // Until the stored pref loads, follow the system scheme (no wrong-theme flash).
+  const effectiveMode: ThemeMode = mode ?? (systemScheme === 'light' ? 'light' : 'dark');
+  const isDark = effectiveMode === 'system' ? systemScheme !== 'light' : effectiveMode === 'dark';
+
+  const persist = useCallback((m: ThemeMode) => {
+    AsyncStorage.setItem(THEME_STORAGE_KEY, m).catch(() => {});
   }, []);
 
   const toggleTheme = useCallback(() => {
     setMode(prev => {
-      const next = prev === 'dark' ? 'light' : 'dark';
-      AsyncStorage.setItem(THEME_STORAGE_KEY, next).catch(() => {});
+      const prevDark = prev ? prev === 'dark' : systemScheme !== 'light';
+      const next: ThemeMode = prevDark ? 'light' : 'dark';
+      persist(next);
       return next;
     });
-  }, []);
+  }, [systemScheme, persist]);
 
   const setThemeMode = useCallback((m: ThemeMode) => {
     setMode(m);
-    AsyncStorage.setItem(THEME_STORAGE_KEY, m).catch(() => {});
-  }, []);
+    persist(m);
+  }, [persist]);
 
-  const value: ThemeContextType = {
-    isDark: mode === 'dark',
-    mode,
-    colors: mode === 'dark' ? DarkColors : LightColors,
+  // Memoized: screens re-render only when the palette actually changes.
+  const value = useMemo<ThemeContextType>(() => ({
+    isDark,
+    mode: effectiveMode,
+    colors: isDark ? DarkColors : LightColors,
     toggleTheme,
     setThemeMode,
     FontSize,
     Spacing,
     BorderRadius,
-  };
+  }), [isDark, effectiveMode, toggleTheme, setThemeMode]);
 
   return (
     <ThemeContext.Provider value={value}>
@@ -175,8 +196,3 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 export function useTheme() {
   return useContext(ThemeContext);
 }
-
-// ─── Backward-compatible default ───
-// These match the original dark theme for components not yet updated.
-// New components should use useTheme() instead.
-export const Colors = DarkColors;

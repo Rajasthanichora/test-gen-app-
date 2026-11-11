@@ -2,13 +2,17 @@ import React, { useState, useEffect } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ScrollView, Alert } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useTheme, FontSize, Spacing, BorderRadius } from '../lib/theme';
+import { useTheme, FontSize, Spacing, BorderRadius, HIT_SIZE } from '../lib/theme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { confirmAction } from '../lib/confirm';
+import { pct } from '../lib/utils';
 import { getAllSections, deleteTestResult } from '../lib/section-store';
 import { TestResult } from '../lib/types';
 
 export default function ClearTestHistoryScreen() {
   const router = useRouter();
   const { colors: C } = useTheme();
+  const insets = useSafeAreaInsets();
   const [testHistory, setTestHistory] = useState<(TestResult & { sectionId: string; sectionName: string })[]>([]);
 
   const loadHistory = () => {
@@ -28,29 +32,19 @@ export default function ClearTestHistoryScreen() {
   }, []);
 
   const handleDeleteTest = (testId: string, sectionId: string) => {
-    Alert.alert('Delete Test?', 'This will permanently remove this test result.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete', style: 'destructive', onPress: async () => {
-          await deleteTestResult(sectionId, testId);
-          loadHistory();
-        },
-      },
-    ]);
+    confirmAction('Delete Test?', 'This will permanently remove this test result.', async () => {
+      await deleteTestResult(sectionId, testId);
+      loadHistory();
+    }, 'Delete');
   };
 
   const handleClearAll = () => {
-    Alert.alert('Clear All History?', 'This will permanently delete ALL test results across all sections.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Clear All', style: 'destructive', onPress: async () => {
-          for (const test of testHistory) {
-            await deleteTestResult(test.sectionId, test.id);
-          }
-          loadHistory();
-        },
-      },
-    ]);
+    confirmAction('Clear All History?', 'This will permanently delete ALL test results across all sections.', async () => {
+      for (const test of testHistory) {
+        await deleteTestResult(test.sectionId, test.id);
+      }
+      loadHistory();
+    }, 'Clear All');
   };
 
   const formatDate = (dateStr: string) => {
@@ -64,7 +58,7 @@ export default function ClearTestHistoryScreen() {
   return (
     <View style={[styles.container, { backgroundColor: C.background }]}>
       {/* Header */}
-      <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border }]}>
+      <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border, paddingTop: insets.top + Spacing.sm }]}>
         <View style={styles.headerLeft}>
           <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
             <Ionicons name="arrow-back" size={22} color={C.foreground} />
@@ -107,16 +101,16 @@ export default function ClearTestHistoryScreen() {
               Tap the delete icon next to a test to remove it permanently
             </Text>
             {testHistory.map(test => {
-              const pct = Math.round((test.score / test.totalQuestions) * 100);
+              const rowPct = pct(test.score, test.totalQuestions);
               return (
                 <View key={test.id} style={[styles.testCard, { backgroundColor: C.card, borderColor: C.border }]}>
                   <View style={styles.testInfo}>
                     <Text style={[styles.testName, { color: C.foreground }]} numberOfLines={2}>{test.name}</Text>
                     <Text style={[styles.testMeta, { color: C.mutedForeground }]} numberOfLines={1}>
-                      {test.sectionName} â€¢ {formatDate(test.date)}
+                      {test.sectionName} · {formatDate(test.date)}
                     </Text>
                     <Text style={[styles.testScore, { color: C.primary }]}>
-                      {test.score}/{test.totalQuestions} ({pct}%)
+                      {test.score}/{test.totalQuestions} ({rowPct}%)
                     </Text>
                   </View>
                   <TouchableOpacity
@@ -143,7 +137,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.md, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: Spacing.sm,
   },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
-  backBtn: { padding: Spacing.xs },
+  backBtn: { width: HIT_SIZE, height: HIT_SIZE, alignItems: 'center', justifyContent: 'center' },
   logo: {
     width: 36, height: 36, borderRadius: BorderRadius.md,
     alignItems: 'center', justifyContent: 'center',

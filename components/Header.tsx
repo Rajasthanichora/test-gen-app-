@@ -1,24 +1,25 @@
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Image, Platform } from 'react-native';
-import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useTheme, Spacing, BorderRadius } from '../lib/theme';
+import { useTheme, Spacing, BorderRadius, HIT_SIZE } from '../lib/theme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 interface HeaderProps {
   sectionName?: string;
   onShowHistory: () => void;
   onOpenSidebar: () => void;
+  onBack?: () => void;
 }
 
-export default function Header({ sectionName, onShowHistory, onOpenSidebar }: HeaderProps) {
-  const router = useRouter();
+export default function Header({ sectionName, onShowHistory, onOpenSidebar, onBack }: HeaderProps) {
   const { colors: C } = useTheme();
+  const insets = useSafeAreaInsets();
 
   return (
-    <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border }]}>
+    <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border, paddingTop: insets.top + Spacing.sm }]}>
       <View style={styles.left}>
-        <TouchableOpacity onPress={() => { onOpenSidebar(); }} style={styles.menuBtn}>
-          <Ionicons name="menu-outline" size={22} color={C.foreground} />
+        <TouchableOpacity onPress={() => { onBack ? onBack() : onOpenSidebar(); }} style={styles.menuBtn}>
+          <Ionicons name={onBack ? 'arrow-back' : 'menu-outline'} size={22} color={C.foreground} />
         </TouchableOpacity>
         <View style={styles.logo}>
           <Image source={require('../assets/exam-forge-transparant.png')} style={{ width: '100%', height: '100%', resizeMode: 'contain' }} />
@@ -58,7 +59,8 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   menuBtn: {
-    padding: Spacing.xs,
+    width: HIT_SIZE, height: HIT_SIZE,
+    alignItems: 'center', justifyContent: 'center',
   },
   logo: {
     width: 36,
@@ -82,6 +84,7 @@ const styles = StyleSheet.create({
     gap: Spacing.xs,
   },
   iconBtn: {
-    padding: Spacing.sm,
+    width: HIT_SIZE, height: HIT_SIZE,
+    alignItems: 'center', justifyContent: 'center',
   },
 });

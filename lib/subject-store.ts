@@ -1,4 +1,5 @@
 import { getItem, setItem, removeItem } from './storage';
+import { findKnownSubject, randomSubjectStyle } from './known-subjects';
 
 const SUBJECTS_KEY = 'examforge_subjects';
 const SUBJECT_N8N_KEY = 'examforge_subject_n8n';
@@ -16,9 +17,6 @@ export interface SubjectN8nConfig {
   params: any[];
 }
 
-const SUBJECT_COLORS = ['#EF4444', '#8B5CF6', '#06B6D4', '#EC4899', '#14B8A6', '#F97316', '#6366F1', '#84CC16'];
-const SUBJECT_ICONS = ['book', 'calculator', 'flask', 'musical-notes', 'globe', 'medical', 'code-slash', 'fitness'];
-
 function generateId(): string {
   return 'sub_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
 }
@@ -27,11 +25,14 @@ function generateId(): string {
 
 export async function registerSubject(name: string): Promise<Subject> {
   const existing = await getAllSubjects();
+  // Known name → fixed color+icon; otherwise random
+  const known = findKnownSubject(name);
+  const style = known ? { color: known.color, icon: known.icon } : randomSubjectStyle();
   const subject: Subject = {
     id: generateId(),
     name: name.trim(),
-    color: SUBJECT_COLORS[existing.length % SUBJECT_COLORS.length],
-    icon: SUBJECT_ICONS[existing.length % SUBJECT_ICONS.length],
+    color: style.color,
+    icon: style.icon,
     createdAt: new Date().toISOString(),
   };
   existing.push(subject);

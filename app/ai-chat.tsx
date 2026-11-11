@@ -1,15 +1,17 @@
-﻿import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, ActivityIndicator,
   Modal, Alert, KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useTheme, Spacing, BorderRadius, FontSize } from '../lib/theme';
+import { useTheme, Spacing, BorderRadius, FontSize, HIT_SIZE } from '../lib/theme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { confirmAction } from '../lib/confirm';
 import { AppStorage } from '../lib/storage';
 import { chatWithAI } from '../lib/api';
 import { Conversation, ConversationMessage, Group, Section, TestResult } from '../lib/types';
-import { generateUniqueId } from '../lib/utils';
+import { generateUniqueId, pct } from '../lib/utils';
 import { getAllGroups, getAllSections, getSection, initializeData } from '../lib/section-store';
 import { persistLog } from '../lib/logs';
 
@@ -19,10 +21,15 @@ const PROVIDER_NAMES: Record<string, string> = {
   mistral: 'Mistral AI',
 };
 
+const MAX_MESSAGES = 100; // Cap per-conversation history when persisting
+const HIT_SLOP = { top: 10, bottom: 10, left: 10, right: 10 };
+
 export default function AIChatScreen() {
   const router = useRouter();
   const { colors: C } = useTheme();
+  const insets = useSafeAreaInsets();
   const scrollRef = useRef<ScrollView>(null);
+  const [topBarHeight, setTopBarHeight] = useState(0);
 
   // Provider state
   const [activeProvider, setActiveProvider] = useState<'openrouter' | 'gemini' | 'mistral'>('openrouter');
@@ -131,10 +138,13 @@ export default function AIChatScreen() {
     }
   }, [messages.length]);
 
-  // Save conversations helper
+  // Save conversations helper (trim on write so persisted history stays bounded)
   const saveConversations = useCallback(async (convs: Conversation[]) => {
-    setConversations(convs);
-    await AppStorage.setConversations(convs);
+    const capped = convs.map(c =>
+      c.messages.length > MAX_MESSAGES ? { ...c, messages: c.messages.slice(-MAX_MESSAGES) } : c
+    );
+    setConversations(capped);
+    await AppStorage.setConversations(capped);
   }, []);
 
   // Create new conversation
@@ -154,7 +164,7 @@ export default function AIChatScreen() {
     setAttachedTest(null);
     AppStorage.setActiveConversation(newConv.id);
     setShowSidebar(false);
-    logAction('New conversation created.', '#10B981');
+    logAction('New conversation created.', C.success);
   }, [conversations, saveConversations]);
 
   // Select conversation
@@ -181,30 +191,24 @@ export default function AIChatScreen() {
 
   // Delete conversation
   const handleDeleteConversation = useCallback((id: string) => {
-    Alert.alert('Delete Conversation', 'Are you sure you want to delete this conversation?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete', style: 'destructive',
-        onPress: () => {
-          const updated = conversations.filter(c => c.id !== id);
-          saveConversations(updated);
-          if (activeConversationId === id) {
-            if (updated.length > 0) {
-              setActiveConversationId(updated[0].id);
-              setMessages(updated[0].messages || []);
-              setAttachedTest(updated[0].activeTestContext || null);
-              AppStorage.setActiveConversation(updated[0].id);
-            } else {
-              setActiveConversationId(null);
-              setMessages([]);
-              setAttachedTest(null);
-              AppStorage.removeActiveConversation();
-            }
-          }
-        },
-      },
-    ]);
-    logAction('Conversation deleted.', '#F43F5E');
+    confirmAction('Delete Conversation', 'Are you sure you want to delete this conversation?', () => {
+      const updated = conversations.filter(c => c.id !== id);
+      saveConversations(updated);
+      if (activeConversationId === id) {
+        if (updated.length > 0) {
+          setActiveConversationId(updated[0].id);
+          setMessages(updated[0].messages || []);
+          setAttachedTest(updated[0].activeTestContext || null);
+          AppStorage.setActiveConversation(updated[0].id);
+        } else {
+          setActiveConversationId(null);
+          setMessages([]);
+          setAttachedTest(null);
+          AppStorage.removeActiveConversation();
+        }
+      }
+      logAction('Conversation deleted.', C.destructive);
+    }, 'Delete');
   }, [conversations, activeConversationId, saveConversations]);
 
   // Save custom instructions
@@ -232,7 +236,7 @@ export default function AIChatScreen() {
       });
       saveConversations(updatedConvs);
     }
-    logAction("Test context removed from conversation.", "#F59E0B");
+    logAction("Test context removed from conversation.", C.warning);
   }, [activeConversationId, conversations, saveConversations]);
 
   // Send message
@@ -296,7 +300,7 @@ TEST DETAILS:
 - Test Name: "${test.name}"
 - Section: "${section?.name || testContext.sectionName}"
 - Date: ${test.date}
-- Score: ${test.score}/${test.totalQuestions} (${test.totalQuestions > 0 ? Math.round((test.score / test.totalQuestions) * 100) : 0}%)
+- Score: ${test.score}/${test.totalQuestions} (${pct(test.score, test.totalQuestions)}%)
 - Time Taken: ${test.timeTaken ? Math.floor(test.timeTaken / 60) + 'm ' + (test.timeTaken % 60) + 's' : 'N/A'}
 - Topics Covered: ${topicBreakdown || 'General'}
 - Total Questions: ${test.questions.length}
@@ -404,18 +408,6 @@ The user's query follows below.`,
     };
 
     // Build a comprehensive system message with full test data
-    const questionsDetail = test.questions.map((q, i) => {
-      const userAnswer = test.answers[q.id];
-      const isCorrect = userAnswer === q.correctAnswer;
-      return `Q${i + 1}: ${q.question}
-Options: ${q.options.map((o, oi) => `${String.fromCharCode(65 + oi)}. ${o}`).join(' | ')}
-Correct Answer: ${String.fromCharCode(65 + q.correctAnswer)}
-User Answer: ${userAnswer !== undefined ? String.fromCharCode(65 + userAnswer) : 'Not answered'}
-Result: ${isCorrect ? 'Correct' : 'Incorrect'}
-Topic: ${q.topic || 'General'}
-Explanation: ${q.explanation || 'N/A'}`;
-    }).join('\n\n');
-
     const topicBreakdown = [...new Set((test.questions || []).map(q => q.topic).filter(Boolean))].join(', ');
 
     const contextMsg: ConversationMessage = {
@@ -425,7 +417,7 @@ Explanation: ${q.explanation || 'N/A'}`;
 ━━━━━━━━━━━━━━━━━━━━━━━
 Section: ${section.name}
 Date: ${test.date}
-Score: ${test.score}/${test.totalQuestions} (${test.totalQuestions > 0 ? Math.round((test.score / test.totalQuestions) * 100) : 0}%)
+Score: ${test.score}/${test.totalQuestions} (${pct(test.score, test.totalQuestions)}%)
 Topics: ${topicBreakdown || 'General'}
 Questions: ${test.questions.length}
 ━━━━━━━━━━━━━━━━━━━━━━━
@@ -440,7 +432,7 @@ What would you like to know about this test?`,
     setAttachedTest(testContext);
     // Reset picker drill-down state
     setSelectedGroupId(null);
-    logAction('Test attached to conversation: ' + test.name, '#10B981');
+    logAction('Test attached to conversation: ' + test.name, C.success);
     setSelectedSectionId(null);
     setSelectedSectionTests([]);
 
@@ -466,58 +458,60 @@ What would you like to know about this test?`,
 
   return (
     <View style={[styles.container, { backgroundColor: C.background }]}>
-      {/* Header - Absolute top with no spacing */}
-      <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border }]}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-          <Ionicons name="arrow-back" size={24} color={C.foreground} />
-        </TouchableOpacity>
-        <View style={styles.headerCenter}>
-          <Text style={[styles.headerTitle, { color: C.foreground }]} numberOfLines={1}>AI Chat</Text>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: Spacing.xs }}>
-            <View style={[styles.providerPill, { backgroundColor: activeProvider === "openrouter" ? C.primary + "15" : activeProvider === "gemini" ? "#10B981" + "15" : "#8B5CF6" + "15" }]}>
-              <Text style={{ fontSize: FontSize.xs, color: activeProvider === "openrouter" ? C.primary : activeProvider === "gemini" ? "#10B981" : "#8B5CF6", fontWeight: "700" }}>
-                {activeProvider === "openrouter" ? "OR" : activeProvider === "gemini" ? "GM" : "MI"}
+      {/* Header - safe-area aware (notch / punch-hole) */}
+      <View onLayout={(e) => setTopBarHeight(e.nativeEvent.layout.height)}>
+        <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border, paddingTop: insets.top + Spacing.sm }]}>
+          <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
+            <Ionicons name="arrow-back" size={24} color={C.foreground} />
+          </TouchableOpacity>
+          <View style={styles.headerCenter}>
+            <Text style={[styles.headerTitle, { color: C.foreground }]} numberOfLines={1}>AI Chat</Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: Spacing.xs }}>
+              <View style={[styles.providerPill, { backgroundColor: activeProvider === "openrouter" ? C.primary + "15" : activeProvider === "gemini" ? C.success + "15" : C.primary + "15" }]}>
+                <Text style={{ fontSize: FontSize.xs, color: activeProvider === "openrouter" ? C.primary : activeProvider === "gemini" ? C.success : C.primary, fontWeight: "700" }}>
+                  {activeProvider === "openrouter" ? "OR" : activeProvider === "gemini" ? "GM" : "MI"}
+                </Text>
+              </View>
+              <Text style={[styles.headerSubtitle, { color: C.mutedForeground }]} numberOfLines={1}>
+                {providerLabel}
               </Text>
             </View>
-            <Text style={[styles.headerSubtitle, { color: C.mutedForeground }]} numberOfLines={1}>
-              {providerLabel}
-            </Text>
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: Spacing.xs }}>
+            <TouchableOpacity onPress={() => setShowSettingsModal(true)} style={styles.headerIconBtn}>
+              <Ionicons name="settings-outline" size={22} color={C.primary} />
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setShowSidebar(true)} style={styles.sidebarBtn}>
+              <Ionicons name="chatbubbles-outline" size={22} color={C.foreground} />
+            </TouchableOpacity>
           </View>
         </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: Spacing.xs }}>
-          <TouchableOpacity onPress={() => setShowSettingsModal(true)} style={styles.headerIconBtn}>
-            <Ionicons name="settings-outline" size={22} color={C.primary} />
-          </TouchableOpacity>
-          <TouchableOpacity onPress={() => setShowSidebar(true)} style={styles.sidebarBtn}>
-            <Ionicons name="chatbubbles-outline" size={22} color={C.foreground} />
-          </TouchableOpacity>
-        </View>
-      </View>
 
-      {/* Attached Test Indicator */}
-      {attachedTest && (
-        <View style={[styles.attachedTestBar, { backgroundColor: C.primary + '12', borderBottomColor: C.border }]}>
-          <View style={[styles.attachedTestIcon, { backgroundColor: C.primary + '20' }]}>
-            <Ionicons name="document-text" size={16} color={C.primary} />
+        {/* Attached Test Indicator */}
+        {attachedTest && (
+          <View style={[styles.attachedTestBar, { backgroundColor: C.primary + '12', borderBottomColor: C.border }]}>
+            <View style={[styles.attachedTestIcon, { backgroundColor: C.primary + '20' }]}>
+              <Ionicons name="document-text" size={16} color={C.primary} />
+            </View>
+            <View style={styles.attachedTestInfo}>
+              <Text style={[styles.attachedTestName, { color: C.foreground }]} numberOfLines={1}>
+                {attachedTest.testName}
+              </Text>
+              <Text style={[styles.attachedTestSection, { color: C.mutedForeground }]} numberOfLines={1}>
+                {attachedTest.sectionName}
+              </Text>
+            </View>
+            <TouchableOpacity onPress={handleRemoveAttachedTest} style={styles.attachedTestRemove} hitSlop={HIT_SLOP}>
+              <Ionicons name="close-circle" size={20} color={C.mutedForeground} />
+            </TouchableOpacity>
           </View>
-          <View style={styles.attachedTestInfo}>
-            <Text style={[styles.attachedTestName, { color: C.foreground }]} numberOfLines={1}>
-              {attachedTest.testName}
-            </Text>
-            <Text style={[styles.attachedTestSection, { color: C.mutedForeground }]} numberOfLines={1}>
-              {attachedTest.sectionName}
-            </Text>
-          </View>
-          <TouchableOpacity onPress={handleRemoveAttachedTest} style={styles.attachedTestRemove}>
-            <Ionicons name="close-circle" size={20} color={C.mutedForeground} />
-          </TouchableOpacity>
-        </View>
-      )}
+        )}
+      </View>
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? topBarHeight : 0}
       >
         <ScrollView
           ref={scrollRef}
@@ -582,7 +576,7 @@ What would you like to know about this test?`,
         </ScrollView>
 
         {/* Input area */}
-        <View style={[styles.inputContainer, { backgroundColor: C.card, borderTopColor: C.border }]}>
+        <View style={[styles.inputContainer, { backgroundColor: C.card, borderTopColor: C.border, paddingBottom: insets.bottom + Spacing.sm }]}>
           <TouchableOpacity
             style={[styles.plusBtn, { backgroundColor: C.muted }]}
             onPress={() => setShowTestPicker(true)}
@@ -623,7 +617,7 @@ What would you like to know about this test?`,
                 <Ionicons name="settings-outline" size={22} color={C.primary} />
                 <Text style={[styles.settingsTitle, { color: C.foreground }]}>AI Settings</Text>
               </View>
-              <TouchableOpacity onPress={() => setShowSettingsModal(false)}>
+              <TouchableOpacity onPress={() => setShowSettingsModal(false)} hitSlop={HIT_SLOP}>
                 <Ionicons name="close" size={22} color={C.mutedForeground} />
               </TouchableOpacity>
             </View>
@@ -655,10 +649,10 @@ What would you like to know about this test?`,
                     {instructionsSaved ? '  Saved!' : '  Save Instructions'}
                   </Text>
                 </TouchableOpacity>
-                {customInstructions.trim() && (
-                  <View style={[styles.savedInfoBox, { backgroundColor: '#10B981' + '10', borderColor: '#10B981' + '20' }]}>
-                    <Ionicons name="checkmark-circle" size={14} color="#10B981" />
-                    <Text style={{ fontSize: FontSize.xs, color: '#10B981', fontWeight: '500', flex: 1 }}>
+                {!!customInstructions.trim() && (
+                  <View style={[styles.savedInfoBox, { backgroundColor: C.success + '10', borderColor: C.success + '20' }]}>
+                    <Ionicons name="checkmark-circle" size={14} color={C.success} />
+                    <Text style={{ fontSize: FontSize.xs, color: C.success, fontWeight: '500', flex: 1 }}>
                       Custom instructions are active for all conversations
                     </Text>
                   </View>
@@ -699,7 +693,7 @@ What would you like to know about this test?`,
           <View style={[styles.sidebar, { backgroundColor: C.card }]}>
             <View style={[styles.sidebarHeader, { borderBottomColor: C.border }]}>
               <Text style={[styles.sidebarTitle, { color: C.foreground }]}>Conversations</Text>
-              <TouchableOpacity onPress={() => setShowSidebar(false)}>
+              <TouchableOpacity onPress={() => setShowSidebar(false)} hitSlop={HIT_SLOP}>
                 <Ionicons name="close" size={22} color={C.mutedForeground} />
               </TouchableOpacity>
             </View>
@@ -734,10 +728,10 @@ What would you like to know about this test?`,
                           autoFocus
                           onSubmitEditing={() => handleRenameConversation(conv.id)}
                         />
-                        <TouchableOpacity onPress={() => handleRenameConversation(conv.id)}>
+                        <TouchableOpacity onPress={() => handleRenameConversation(conv.id)} hitSlop={HIT_SLOP}>
                           <Ionicons name="checkmark" size={18} color={C.primary} />
                         </TouchableOpacity>
-                        <TouchableOpacity onPress={() => setRenamingConv(null)}>
+                        <TouchableOpacity onPress={() => setRenamingConv(null)} hitSlop={HIT_SLOP}>
                           <Ionicons name="close" size={16} color={C.mutedForeground} />
                         </TouchableOpacity>
                       </View>
@@ -751,10 +745,10 @@ What would you like to know about this test?`,
                             {conv.activeTestContext && ' • Test attached'}
                           </Text>
                         </View>
-                        <TouchableOpacity onPress={() => { setRenamingConv(conv.id); setRenameText(conv.title); }} style={styles.convAction}>
+                        <TouchableOpacity onPress={() => { setRenamingConv(conv.id); setRenameText(conv.title); }} style={styles.convAction} hitSlop={HIT_SLOP}>
                           <Ionicons name="pencil" size={14} color={C.mutedForeground} />
                         </TouchableOpacity>
-                        <TouchableOpacity onPress={() => handleDeleteConversation(conv.id)} style={styles.convAction}>
+                        <TouchableOpacity onPress={() => handleDeleteConversation(conv.id)} style={styles.convAction} hitSlop={HIT_SLOP}>
                           <Ionicons name="trash-outline" size={14} color={C.destructive} />
                         </TouchableOpacity>
                       </>
@@ -778,7 +772,7 @@ What would you like to know about this test?`,
                   {!selectedGroupId ? 'Select Group' : !selectedSectionId ? 'Select Section' : 'Select Test'}
                 </Text>
               </View>
-              <TouchableOpacity onPress={() => { setShowTestPicker(false); setSelectedGroupId(null); setSelectedSectionId(null); setSelectedSectionTests([]); }}>
+              <TouchableOpacity onPress={() => { setShowTestPicker(false); setSelectedGroupId(null); setSelectedSectionId(null); setSelectedSectionTests([]); }} hitSlop={HIT_SLOP}>
                 <Ionicons name="close" size={22} color={C.mutedForeground} />
               </TouchableOpacity>
             </View>
@@ -837,8 +831,8 @@ What would you like to know about this test?`,
                     setSelectedSectionTests(section.testResults || []);
                   }}
                 >
-                  <View style={[styles.pickerIcon, { backgroundColor: '#10B981' + '15' }]}>
-                    <Ionicons name="layers-outline" size={22} color="#10B981" />
+                  <View style={[styles.pickerIcon, { backgroundColor: C.success + '15' }]}>
+                    <Ionicons name="layers-outline" size={22} color={C.success} />
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.pickerItemText, { color: C.foreground }]}>{section.name}</Text>
@@ -857,8 +851,8 @@ What would you like to know about this test?`,
                   style={[styles.pickerItem, { borderBottomColor: C.border }]}
                   onPress={() => handleSelectTest(test)}
                 >
-                  <View style={[styles.pickerIcon, { backgroundColor: '#8B5CF6' + '15' }]}>
-                    <Ionicons name="document-text" size={22} color="#8B5CF6" />
+                  <View style={[styles.pickerIcon, { backgroundColor: C.primary + '15' }]}>
+                    <Ionicons name="document-text" size={22} color={C.primary} />
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.pickerItemText, { color: C.foreground }]}>{test.name}</Text>
@@ -898,15 +892,15 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   headerIconBtn: {
-    padding: Spacing.xs,
+    width: HIT_SIZE, height: HIT_SIZE, alignItems: 'center', justifyContent: 'center',
   },
 
-  header: { flexDirection: 'row', alignItems: 'center', paddingTop: Platform.OS === 'ios' ? 50 : 0, paddingBottom: Spacing.sm, paddingHorizontal: Spacing.md, borderBottomWidth: 1, gap: Spacing.sm },
-  backBtn: { padding: Spacing.xs },
+  header: { flexDirection: 'row', alignItems: 'center', paddingTop: Spacing.sm, paddingBottom: Spacing.sm, paddingHorizontal: Spacing.md, borderBottomWidth: 1, gap: Spacing.sm },
+  backBtn: { width: HIT_SIZE, height: HIT_SIZE, alignItems: 'center', justifyContent: 'center' },
   headerCenter: { flex: 1 },
   headerTitle: { fontSize: FontSize.lg, fontWeight: '700' },
   headerSubtitle: { fontSize: FontSize.xs, marginTop: 2 },
-  sidebarBtn: { padding: Spacing.xs },
+  sidebarBtn: { width: HIT_SIZE, height: HIT_SIZE, alignItems: 'center', justifyContent: 'center' },
 
   // Attached test indicator
   attachedTestBar: {
@@ -944,9 +938,9 @@ const styles = StyleSheet.create({
   messageText: { fontSize: FontSize.md, lineHeight: 22, flexWrap: 'wrap' },
   messageTime: { fontSize: FontSize.xs, marginTop: 4, textAlign: 'right' },
   inputContainer: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm, borderTopWidth: 1, gap: Spacing.sm },
-  plusBtn: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
+  plusBtn: { width: HIT_SIZE, height: HIT_SIZE, borderRadius: HIT_SIZE / 2, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
   textInput: { flex: 1, maxHeight: 100, borderRadius: BorderRadius.xxl, paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm, fontSize: FontSize.md, marginBottom: 4 },
-  sendBtn: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
+  sendBtn: { width: HIT_SIZE, height: HIT_SIZE, borderRadius: HIT_SIZE / 2, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
   sidebar: { height: '80%', borderTopLeftRadius: BorderRadius.xxl, borderTopRightRadius: BorderRadius.xxl, paddingTop: Spacing.lg },
   sidebarHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: Spacing.lg, paddingBottom: Spacing.md, borderBottomWidth: 1 },

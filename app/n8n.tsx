@@ -1,16 +1,25 @@
 import React, { useState, useEffect } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet, ScrollView, TextInput,
-  Alert, ActivityIndicator, Platform,
+  Alert, ActivityIndicator,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme, Spacing, BorderRadius, FontSize } from '../lib/theme';
 import { getItem, setItem } from '../lib/storage';
 import { Subject, getAllSubjects, getSubjectN8nConfig, setSubjectN8nConfig, SubjectN8nConfig } from '../lib/subject-store';
 
 const N8N_WEBHOOK_KEY = 'examforge_n8n_webhook_url';
 const N8N_PARAMS_KEY = 'examforge_n8n_params';
+const N8N_VERIFIED_KEY = 'examforge_n8n_last_verified';
+
+/** setItem swallows errors (lib/storage.ts) — read back to know if the write really happened. */
+async function verifyItemWritten(key: string, expected: string): Promise<void> {
+  await setItem(key, expected);
+  const actual = await getItem(key);
+  if (actual !== expected) throw new Error('Storage write failed — value not saved.');
+}
 
 interface WebhookParam {
   id: string;
@@ -49,11 +58,21 @@ const DEFAULT_PARAMS: WebhookParam[] = [
     paramValue: '',
     defaultParamName: 'question_data',
   },
+  {
+    id: 'flag',
+    buttonLabel: 'Flag Question',
+    method: 'GET',
+    paramName: 'flag_question',
+    paramType: 'query',
+    paramValue: '',
+    defaultParamName: 'flag_data',
+  },
 ];
 
 export default function N8NScreen() {
   const router = useRouter();
   const { colors: C } = useTheme();
+  const insets = useSafeAreaInsets();
   const [webhookUrl, setWebhookUrl] = useState('');
   const [savedUrl, setSavedUrl] = useState('');
   const [testing, setTesting] = useState(false);
@@ -62,6 +81,8 @@ export default function N8NScreen() {
   const [params, setParams] = useState<WebhookParam[]>(DEFAULT_PARAMS);
   const [editingParamId, setEditingParamId] = useState<string | null>(null);
   const [paramsSaving, setParamsSaving] = useState(false);
+  const [lastVerified, setLastVerified] = useState<string | null>(null);
+  const [subSavingId, setSubSavingId] = useState<string | null>(null);
 
   // ── Dynamic subjects n8n config ──
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -82,14 +103,20 @@ export default function N8NScreen() {
       if (savedParams) {
         try {
           const parsed = JSON.parse(savedParams);
-          // Always ensure both default params exist
+          if (!Array.isArray(parsed)) throw new Error('not an array');
+          // Always ensure all default params exist (old saves get new ones automatically)
           const merged = DEFAULT_PARAMS.map(dp => {
             const saved = parsed.find((p: WebhookParam) => p.id === dp.id);
             return saved ? { ...dp, ...saved, id: dp.id } : dp;
           });
           setParams(merged);
-        } catch {}
+        } catch {
+          // Corrupt/non-array payload: keep defaults but tell the user instead of silently dropping config
+          Alert.alert('Parameters reset', 'Saved webhook parameters were unreadable and have been reset to defaults.');
+        }
       }
+      const verified = await getItem(N8N_VERIFIED_KEY);
+      if (verified) setLastVerified(verified);
     })();
   }, []);
 
@@ -101,9 +128,10 @@ export default function N8NScreen() {
       const configs: Record<string, { webhookUrl: string; params: WebhookParam[] }> = {};
       for (const s of all) {
         const cfg = await getSubjectN8nConfig(s.id);
-        const params = (cfg.params && cfg.params.length > 0)
+        const savedParams = Array.isArray(cfg.params) ? cfg.params : [];
+        const params = savedParams.length > 0
           ? DEFAULT_PARAMS.map(dp => {
-              const saved = cfg.params.find((p: WebhookParam) => p.id === dp.id);
+              const saved = savedParams.find((p: WebhookParam) => p.id === dp.id);
               return saved ? { ...dp, ...saved, id: dp.id } : dp;
             })
           : DEFAULT_PARAMS;
@@ -117,11 +145,16 @@ export default function N8NScreen() {
     if (!webhookUrl.trim()) return;
     setSaving(true);
     try {
-      await setItem(N8N_WEBHOOK_KEY, webhookUrl.trim());
+      await verifyItemWritten(N8N_WEBHOOK_KEY, webhookUrl.trim());
       setSavedUrl(webhookUrl.trim());
+      // New URL = untested again
+      if (lastVerified) {
+        await setItem(N8N_VERIFIED_KEY, '');
+        setLastVerified(null);
+      }
       Alert.alert('Saved', 'Webhook URL saved.');
-    } catch {
-      Alert.alert('Error', 'Failed to save.');
+    } catch (e: any) {
+      Alert.alert('Error', e?.message || 'Failed to save.');
     } finally {
       setSaving(false);
     }
@@ -135,10 +168,17 @@ export default function N8NScreen() {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 15000);
-      const response = await fetch(url, { method: 'GET', signal: controller.signal, headers: { Accept: 'application/json' } });
-      clearTimeout(timeout);
+      let response: Response;
+      try {
+        response = await fetch(url, { method: 'GET', signal: controller.signal, headers: { Accept: 'application/json' } });
+      } finally {
+        clearTimeout(timeout);
+      }
       if (response.ok) {
         setTestResult('success');
+        const now = new Date().toISOString();
+        setLastVerified(now);
+        try { await setItem(N8N_VERIFIED_KEY, now); } catch {}
         Alert.alert('Connected', `Status: ${response.status}`);
       } else {
         setTestResult('fail');
@@ -155,11 +195,11 @@ export default function N8NScreen() {
   const handleSaveParams = async () => {
     setParamsSaving(true);
     try {
-      await setItem(N8N_PARAMS_KEY, JSON.stringify(params));
+      await verifyItemWritten(N8N_PARAMS_KEY, JSON.stringify(params));
       Alert.alert('Saved', 'Parameters saved.');
       setEditingParamId(null);
-    } catch {
-      Alert.alert('Error', 'Failed to save parameters.');
+    } catch (e: any) {
+      Alert.alert('Error', e?.message || 'Failed to save parameters.');
     } finally {
       setParamsSaving(false);
     }
@@ -180,9 +220,20 @@ export default function N8NScreen() {
   // ── Subject n8n handlers ──
   const handleSubSaveUrl = async (subjectId: string) => {
     const cfg = subConfigs[subjectId];
-    if (!cfg?.webhookUrl.trim()) return;
-    await setSubjectN8nConfig(subjectId, { webhookUrl: cfg.webhookUrl.trim(), params: cfg.params });
-    Alert.alert('Saved', 'Webhook URL saved.');
+    if (!cfg?.webhookUrl.trim() || subSavingId) return;
+    setSubSavingId(subjectId);
+    try {
+      const config = { webhookUrl: cfg.webhookUrl.trim(), params: cfg.params };
+      await setSubjectN8nConfig(subjectId, config);
+      // setItem swallows errors — read back to confirm the write landed
+      const check = await getSubjectN8nConfig(subjectId);
+      if (check.webhookUrl !== config.webhookUrl) throw new Error('Storage write failed — value not saved.');
+      Alert.alert('Saved', 'Webhook URL saved.');
+    } catch (e: any) {
+      Alert.alert('Error', e?.message || 'Failed to save.');
+    } finally {
+      setSubSavingId(null);
+    }
   };
 
   const handleSubTest = async (subjectId: string) => {
@@ -194,8 +245,12 @@ export default function N8NScreen() {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 15000);
-      const res = await fetch(url, { method: 'GET', signal: controller.signal, headers: { Accept: 'application/json' } });
-      clearTimeout(timeout);
+      let res: Response;
+      try {
+        res = await fetch(url, { method: 'GET', signal: controller.signal, headers: { Accept: 'application/json' } });
+      } finally {
+        clearTimeout(timeout);
+      }
       setSubTestResults(prev => ({ ...prev, [subjectId]: res.ok ? 'success' : 'fail' }));
       Alert.alert(res.ok ? 'Connected' : 'Failed', `Status: ${res.status}`);
     } catch (err: any) {
@@ -208,10 +263,19 @@ export default function N8NScreen() {
 
   const handleSubSaveParams = async (subjectId: string) => {
     const cfg = subConfigs[subjectId];
-    if (!cfg) return;
-    await setSubjectN8nConfig(subjectId, { webhookUrl: cfg.webhookUrl, params: cfg.params });
-    Alert.alert('Saved', 'Parameters saved.');
-    setSubEditingParamId(null);
+    if (!cfg || subSavingId) return;
+    setSubSavingId(subjectId);
+    try {
+      await setSubjectN8nConfig(subjectId, { webhookUrl: cfg.webhookUrl, params: cfg.params });
+      const check = await getSubjectN8nConfig(subjectId);
+      if (JSON.stringify(check.params) !== JSON.stringify(cfg.params)) throw new Error('Storage write failed — value not saved.');
+      Alert.alert('Saved', 'Parameters saved.');
+      setSubEditingParamId(null);
+    } catch (e: any) {
+      Alert.alert('Error', e?.message || 'Failed to save.');
+    } finally {
+      setSubSavingId(null);
+    }
   };
 
   const updateSubParam = (subjectId: string, paramId: string, field: keyof WebhookParam, value: string) => {
@@ -227,7 +291,7 @@ export default function N8NScreen() {
   return (
     <View style={[styles.container, { backgroundColor: C.background }]}>
       {/* Header */}
-      <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border }]}>
+      <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border, paddingTop: insets.top + Spacing.sm }]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
           <Ionicons name="arrow-back" size={24} color={C.foreground} />
         </TouchableOpacity>
@@ -240,20 +304,24 @@ export default function N8NScreen() {
       <ScrollView style={styles.content} contentContainerStyle={styles.contentInner}>
         {/* Status */}
         <View style={[styles.statusCard, {
-          backgroundColor: isConnected ? '#10B98110' : '#F59E0B10',
-          borderColor: isConnected ? '#10B98130' : '#F59E0B30',
+          backgroundColor: isConnected ? C.success + '10' : C.warning + '10',
+          borderColor: isConnected ? C.success + '30' : C.warning + '30',
         }]}>
           <View style={[styles.statusIconBox, {
-            backgroundColor: isConnected ? '#10B98120' : '#F59E0B20',
+            backgroundColor: isConnected ? C.success + '20' : C.warning + '20',
           }]}>
-            <Ionicons name={isConnected ? 'checkmark-circle' : 'alert-circle'} size={28} color={isConnected ? '#10B981' : '#F59E0B'} />
+            <Ionicons name={isConnected ? 'checkmark-circle' : 'alert-circle'} size={28} color={isConnected ? C.success : C.warning} />
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={[styles.statusTitle, { color: isConnected ? '#10B981' : '#F59E0B' }]}>
-              {isConnected ? 'Connected' : 'Not Configured'}
+            <Text style={[styles.statusTitle, { color: isConnected ? C.success : C.warning }]}>
+              {isConnected ? 'Configured' : 'Not Configured'}
             </Text>
             <Text style={[styles.statusDesc, { color: C.mutedForeground }]}>
-              {isConnected ? savedUrl : 'Add webhook URL below'}
+              {isConnected
+                ? (lastVerified
+                    ? `${savedUrl}\nLast verified: ${new Date(lastVerified).toLocaleString()}`
+                    : `${savedUrl}\nNot tested yet — tap Test`)
+                : 'Add webhook URL below'}
             </Text>
           </View>
         </View>
@@ -261,8 +329,8 @@ export default function N8NScreen() {
         {/* Webhook URL */}
         <View style={[styles.card, { backgroundColor: C.card, borderColor: C.border }]}>
           <View style={[styles.cardHeader, { borderBottomColor: C.border }]}>
-            <View style={[styles.iconBox, { backgroundColor: '#EF444415' }]}>
-              <Ionicons name="git-network-outline" size={20} color="#EF4444" />
+            <View style={[styles.iconBox, { backgroundColor: C.destructive + '15' }]}>
+              <Ionicons name="git-network-outline" size={20} color={C.destructive} />
             </View>
             <Text style={[styles.cardTitle, { color: C.foreground }]}>Webhook URL</Text>
           </View>
@@ -278,7 +346,7 @@ export default function N8NScreen() {
                 autoCapitalize="none" autoCorrect={false} keyboardType="url"
               />
               {webhookUrl.length > 0 && (
-                <TouchableOpacity onPress={() => { setWebhookUrl(''); setTestResult(null); }}>
+                <TouchableOpacity onPress={() => { setWebhookUrl(''); setTestResult(null); }} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
                   <Ionicons name="close-circle" size={18} color={C.mutedForeground} />
                 </TouchableOpacity>
               )}
@@ -292,22 +360,22 @@ export default function N8NScreen() {
                 <Text style={[styles.btnText, { color: C.primaryForeground }]}>{saving ? '  Saving...' : '  Save'}</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.testBtn, { backgroundColor: '#10B981', opacity: testing ? 0.5 : 1 }]}
+                style={[styles.testBtn, { backgroundColor: C.success, opacity: testing ? 0.5 : 1 }]}
                 onPress={handleTest} disabled={testing}
               >
-                {testing ? <ActivityIndicator size="small" color="#FFF" /> : <Ionicons name="pulse-outline" size={16} color="#FFF" />}
-                <Text style={[styles.btnText, { color: '#FFF' }]}>{testing ? '  Testing...' : '  Test'}</Text>
+                {testing ? <ActivityIndicator size="small" color={C.primaryForeground} /> : <Ionicons name="pulse-outline" size={16} color={C.primaryForeground} />}
+                <Text style={[styles.btnText, { color: C.primaryForeground }]}>{testing ? '  Testing...' : '  Test'}</Text>
               </TouchableOpacity>
             </View>
             {testResult && (
               <View style={[styles.resultBadge, {
-                backgroundColor: testResult === 'success' ? '#10B98112' : '#F43F5E12',
-                borderColor: testResult === 'success' ? '#10B98130' : '#F43F5E30',
+                backgroundColor: testResult === 'success' ? C.success + '12' : C.destructive + '12',
+                borderColor: testResult === 'success' ? C.success + '30' : C.destructive + '30',
               }]}>
                 <Ionicons name={testResult === 'success' ? 'checkmark-circle' : 'close-circle'} size={16}
-                  color={testResult === 'success' ? '#10B981' : '#F43F5E'} />
+                  color={testResult === 'success' ? C.success : C.destructive} />
                 <Text style={{ fontSize: FontSize.sm, fontWeight: '600',
-                  color: testResult === 'success' ? '#10B981' : '#F43F5E' }}>
+                  color: testResult === 'success' ? C.success : C.destructive }}>
                   {testResult === 'success' ? 'Webhook reachable' : 'Could not reach webhook'}
                 </Text>
               </View>
@@ -318,26 +386,27 @@ export default function N8NScreen() {
         {/* Webhook Parameters */}
         <View style={[styles.card, { backgroundColor: C.card, borderColor: C.border }]}>
           <View style={[styles.cardHeader, { borderBottomColor: C.border }]}>
-            <View style={[styles.iconBox, { backgroundColor: '#8B5CF615' }]}>
-              <Ionicons name="options-outline" size={20} color="#8B5CF6" />
+            <View style={[styles.iconBox, { backgroundColor: C.primary + '15' }]}>
+              <Ionicons name="options-outline" size={20} color={C.primary} />
             </View>
             <Text style={[styles.cardTitle, { color: C.foreground }]}>Webhook Parameters</Text>
           </View>
           <View style={styles.cardBody}>
             <Text style={[styles.fieldDesc, { color: C.mutedForeground }]}>
               Assign parameters to each button. These are sent when the button is triggered.
+              {'\n'}This webhook is used by Electrician mode and in-quiz Delete. Subjects below use their own webhooks.
             </Text>
 
             {/* Param List */}
             {params.map((param) => (
               <TouchableOpacity
                 key={param.id}
-                style={[styles.paramRow, { backgroundColor: C.background, borderColor: editingParamId === param.id ? '#8B5CF6' : C.border }]}
+                style={[styles.paramRow, { backgroundColor: C.background, borderColor: editingParamId === param.id ? C.primary : C.border }]}
                 onPress={() => setEditingParamId(editingParamId === param.id ? null : param.id)}
                 activeOpacity={0.7}
               >
-                <View style={[styles.paramIcon, { backgroundColor: param.id === 'delete' ? '#F43F5E18' : param.id === 'edit' ? '#F59E0B18' : '#8B5CF618' }]}>
-                  <Ionicons name={param.id === 'fetch' ? 'cloud-download-outline' : param.id === 'delete' ? 'trash-outline' : 'pencil-outline'} size={16} color={param.id === 'delete' ? '#F43F5E' : param.id === 'edit' ? '#F59E0B' : '#8B5CF6'} />
+                <View style={[styles.paramIcon, { backgroundColor: param.id === 'delete' ? C.destructive + '18' : param.id === 'edit' ? C.warning + '18' : C.primary + '18' }]}>
+                  <Ionicons name={param.id === 'fetch' ? 'cloud-download-outline' : param.id === 'delete' ? 'trash-outline' : 'pencil-outline'} size={16} color={param.id === 'delete' ? C.destructive : param.id === 'edit' ? C.warning : C.primary} />
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.paramLabel, { color: C.foreground }]}>{param.buttonLabel}</Text>
@@ -353,8 +422,8 @@ export default function N8NScreen() {
 
             {/* Edit Panel */}
             {editingParam && (
-              <View style={[styles.editPanel, { backgroundColor: C.background, borderColor: '#8B5CF630' }]}>
-                <Text style={[styles.editPanelTitle, { color: '#8B5CF6' }]}>Edit Parameters</Text>
+              <View style={[styles.editPanel, { backgroundColor: C.background, borderColor: C.primary + '30' }]}>
+                <Text style={[styles.editPanelTitle, { color: C.primary }]}>Edit Parameters</Text>
 
                 <Text style={[styles.fieldLabel, { color: C.mutedForeground }]}>Button Label</Text>
                 <TextInput
@@ -369,12 +438,12 @@ export default function N8NScreen() {
                     <TouchableOpacity
                       key={m}
                       style={[styles.methodBtn, {
-                        backgroundColor: editingParam.method === m ? '#8B5CF6' : C.card,
-                        borderColor: editingParam.method === m ? '#8B5CF6' : C.border,
+                        backgroundColor: editingParam.method === m ? C.primary : C.card,
+                        borderColor: editingParam.method === m ? C.primary : C.border,
                       }]}
                       onPress={() => updateParam(editingParam.id, 'method', m)}
                     >
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: editingParam.method === m ? '#FFF' : C.foreground }}>{m}</Text>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: editingParam.method === m ? C.primaryForeground : C.foreground }}>{m}</Text>
                     </TouchableOpacity>
                   ))}
                 </View>
@@ -383,8 +452,8 @@ export default function N8NScreen() {
                 {editingParam.id !== 'fetch' && (
                   <>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.xs, marginTop: Spacing.xs }}>
-                      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#10B981' }} />
-                      <Text style={[styles.fieldLabel, { color: '#10B981' }]}>Custom Parameter (you set the value)</Text>
+                      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: C.success }} />
+                      <Text style={[styles.fieldLabel, { color: C.success }]}>Custom Parameter (you set the value)</Text>
                     </View>
 
                     <Text style={[styles.fieldLabel, { color: C.mutedForeground }]}>Parameter Name</Text>
@@ -413,8 +482,8 @@ export default function N8NScreen() {
                 {editingParam.defaultParamName && (
                   <>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.xs, marginTop: Spacing.sm }}>
-                      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#F59E0B' }} />
-                      <Text style={[styles.fieldLabel, { color: '#F59E0B' }]}>Default Parameter (auto-populated)</Text>
+                      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: C.warning }} />
+                      <Text style={[styles.fieldLabel, { color: C.warning }]}>Default Parameter (auto-populated)</Text>
                     </View>
 
                     <Text style={[styles.fieldLabel, { color: C.mutedForeground }]}>Parameter Name</Text>
@@ -466,11 +535,11 @@ export default function N8NScreen() {
             {/* Save */}
             <View style={styles.paramActions}>
               <TouchableOpacity
-                style={[styles.saveParamsBtn, { backgroundColor: '#8B5CF6', opacity: paramsSaving ? 0.5 : 1, flex: 1 }]}
+                style={[styles.saveParamsBtn, { backgroundColor: C.primary, opacity: paramsSaving ? 0.5 : 1, flex: 1 }]}
                 onPress={handleSaveParams} disabled={paramsSaving}
               >
-                {paramsSaving ? <ActivityIndicator size="small" color="#FFF" /> : <Ionicons name="save-outline" size={14} color="#FFF" />}
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFF' }}>{paramsSaving ? '  Saving...' : '  Save Parameters'}</Text>
+                {paramsSaving ? <ActivityIndicator size="small" color={C.primaryForeground} /> : <Ionicons name="save-outline" size={14} color={C.primaryForeground} />}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: C.primaryForeground }}>{paramsSaving ? '  Saving...' : '  Save Parameters'}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -478,12 +547,12 @@ export default function N8NScreen() {
 
         {/* Go to Electrician */}
         <TouchableOpacity
-          style={[styles.goBtn, { backgroundColor: '#F59E0B', opacity: isConnected ? 1 : 0.5 }]}
+          style={[styles.goBtn, { backgroundColor: C.warning, opacity: isConnected ? 1 : 0.5 }]}
           onPress={() => isConnected ? router.push('/electrician') : Alert.alert('Configure First', 'Save your webhook URL first.')}
           disabled={!isConnected}
         >
-          <Ionicons name="flash" size={18} color="#FFF" />
-          <Text style={[styles.btnText, { color: '#FFF', fontSize: FontSize.md }]}>  Go to Electrician</Text>
+          <Ionicons name="flash" size={18} color={C.primaryForeground} />
+          <Text style={[styles.btnText, { color: C.primaryForeground, fontSize: FontSize.md }]}>  Go to Electrician</Text>
         </TouchableOpacity>
 
         {/* ── Dynamic Subject N8N Sections ── */}
@@ -500,8 +569,9 @@ export default function N8NScreen() {
         {subjects.map((subject) => {
           const cfg = subConfigs[subject.id] || { webhookUrl: '', params: DEFAULT_PARAMS };
           const testResult = subTestResults[subject.id] || null;
-          const editingSubParam = subEditingParamId?.startsWith(subject.id)
-            ? cfg.params.find(p => p.id === subEditingParamId.split('|')[1])
+          // Exact id match — startsWith("s1") also matched "s10|fetch" and opened the wrong editor
+          const editingSubParam = (subEditingParamId ?? '').split('|')[0] === subject.id
+            ? cfg.params.find(p => p.id === subEditingParamId!.split('|')[1])
             : null;
 
           return (
@@ -512,7 +582,7 @@ export default function N8NScreen() {
                   <Ionicons name="book" size={20} color={subject.color} />
                 </View>
                 <Text style={[styles.cardTitle, { color: subject.color, flex: 1 }]}>{subject.name}</Text>
-                <TouchableOpacity onPress={() => setSubEditingId(subEditingId === subject.id ? null : subject.id)}>
+                <TouchableOpacity onPress={() => setSubEditingId(subEditingId === subject.id ? null : subject.id)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
                   <Ionicons name={subEditingId === subject.id ? 'chevron-up' : 'chevron-down'} size={18} color={C.mutedForeground} />
                 </TouchableOpacity>
               </View>
@@ -521,12 +591,12 @@ export default function N8NScreen() {
                 <View style={styles.cardBody}>
                   {/* Status badge */}
                   <View style={[styles.resultBadge, {
-                    backgroundColor: cfg.webhookUrl ? '#10B98112' : '#F59E0B12',
-                    borderColor: cfg.webhookUrl ? '#10B98130' : '#F59E0B30',
+                    backgroundColor: cfg.webhookUrl ? C.success + '12' : C.warning + '12',
+                    borderColor: cfg.webhookUrl ? C.success + '30' : C.warning + '30',
                   }]}>
                     <Ionicons name={cfg.webhookUrl ? 'checkmark-circle' : 'alert-circle'} size={14}
-                      color={cfg.webhookUrl ? '#10B981' : '#F59E0B'} />
-                    <Text style={{ fontSize: 12, fontWeight: '600', color: cfg.webhookUrl ? '#10B981' : '#F59E0B' }}>
+                      color={cfg.webhookUrl ? C.success : C.warning} />
+                    <Text style={{ fontSize: 12, fontWeight: '600', color: cfg.webhookUrl ? C.success : C.warning }}>
                       {cfg.webhookUrl ? 'Configured' : 'Not configured'}
                     </Text>
                   </View>
@@ -546,7 +616,7 @@ export default function N8NScreen() {
                       autoCapitalize="none" autoCorrect={false} keyboardType="url"
                     />
                     {cfg.webhookUrl.length > 0 && (
-                      <TouchableOpacity onPress={() => {
+                      <TouchableOpacity hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} onPress={() => {
                         setSubConfigs(prev => ({ ...prev, [subject.id]: { ...prev[subject.id], webhookUrl: '' } }));
                         setSubTestResults(prev => ({ ...prev, [subject.id]: null }));
                       }}>
@@ -558,30 +628,30 @@ export default function N8NScreen() {
                   {/* Save + Test */}
                   <View style={styles.buttonRow}>
                     <TouchableOpacity
-                      style={[styles.saveBtn, { backgroundColor: subject.color, opacity: !cfg.webhookUrl.trim() ? 0.5 : 1 }]}
-                      onPress={() => handleSubSaveUrl(subject.id)} disabled={!cfg.webhookUrl.trim()}
+                      style={[styles.saveBtn, { backgroundColor: subject.color, opacity: !cfg.webhookUrl.trim() || subSavingId === subject.id ? 0.5 : 1 }]}
+                      onPress={() => handleSubSaveUrl(subject.id)} disabled={!cfg.webhookUrl.trim() || subSavingId === subject.id}
                     >
-                      <Ionicons name="save-outline" size={16} color="#FFF" />
-                      <Text style={[styles.btnText, { color: '#FFF' }]}>  Save</Text>
+                      {subSavingId === subject.id ? <ActivityIndicator size="small" color={C.primaryForeground} /> : <Ionicons name="save-outline" size={16} color={C.primaryForeground} />}
+                      <Text style={[styles.btnText, { color: C.primaryForeground }]}>{subSavingId === subject.id ? '  Saving...' : '  Save'}</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
-                      style={[styles.testBtn, { backgroundColor: '#10B981', opacity: subTesting === subject.id ? 0.5 : 1 }]}
+                      style={[styles.testBtn, { backgroundColor: C.success, opacity: subTesting === subject.id ? 0.5 : 1 }]}
                       onPress={() => handleSubTest(subject.id)} disabled={subTesting === subject.id}
                     >
-                      {subTesting === subject.id ? <ActivityIndicator size="small" color="#FFF" /> : <Ionicons name="pulse-outline" size={16} color="#FFF" />}
-                      <Text style={[styles.btnText, { color: '#FFF' }]}>{subTesting === subject.id ? '  Testing...' : '  Test'}</Text>
+                      {subTesting === subject.id ? <ActivityIndicator size="small" color={C.primaryForeground} /> : <Ionicons name="pulse-outline" size={16} color={C.primaryForeground} />}
+                      <Text style={[styles.btnText, { color: C.primaryForeground }]}>{subTesting === subject.id ? '  Testing...' : '  Test'}</Text>
                     </TouchableOpacity>
                   </View>
 
-                  {testResult && (
+                  {subTestResults[subject.id] && (
                     <View style={[styles.resultBadge, {
-                      backgroundColor: testResult === 'success' ? '#10B98112' : '#F43F5E12',
-                      borderColor: testResult === 'success' ? '#10B98130' : '#F43F5E30',
+                      backgroundColor: subTestResults[subject.id] === 'success' ? C.success + '12' : C.destructive + '12',
+                      borderColor: subTestResults[subject.id] === 'success' ? C.success + '30' : C.destructive + '30',
                     }]}>
-                      <Ionicons name={testResult === 'success' ? 'checkmark-circle' : 'close-circle'} size={14}
-                        color={testResult === 'success' ? '#10B981' : '#F43F5E'} />
-                      <Text style={{ fontSize: 12, fontWeight: '600', color: testResult === 'success' ? '#10B981' : '#F43F5E' }}>
-                        {testResult === 'success' ? 'Webhook reachable' : 'Could not reach webhook'}
+                      <Ionicons name={subTestResults[subject.id] === 'success' ? 'checkmark-circle' : 'close-circle'} size={14}
+                        color={subTestResults[subject.id] === 'success' ? C.success : C.destructive} />
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: subTestResults[subject.id] === 'success' ? C.success : C.destructive }}>
+                        {subTestResults[subject.id] === 'success' ? 'Webhook reachable' : 'Could not reach webhook'}
                       </Text>
                     </View>
                   )}
@@ -595,8 +665,8 @@ export default function N8NScreen() {
                       onPress={() => setSubEditingParamId(subEditingParamId === `${subject.id}|${param.id}` ? null : `${subject.id}|${param.id}`)}
                       activeOpacity={0.7}
                     >
-                      <View style={[styles.paramIcon, { backgroundColor: param.id === 'delete' ? '#F43F5E18' : param.id === 'edit' ? '#F59E0B18' : '#8B5CF618' }]}>
-                        <Ionicons name={param.id === 'fetch' ? 'cloud-download-outline' : param.id === 'delete' ? 'trash-outline' : 'pencil-outline'} size={16} color={param.id === 'delete' ? '#F43F5E' : param.id === 'edit' ? '#F59E0B' : '#8B5CF6'} />
+                      <View style={[styles.paramIcon, { backgroundColor: param.id === 'delete' ? C.destructive + '18' : param.id === 'edit' ? C.warning + '18' : C.primary + '18' }]}>
+                        <Ionicons name={param.id === 'fetch' ? 'cloud-download-outline' : param.id === 'delete' ? 'trash-outline' : 'pencil-outline'} size={16} color={param.id === 'delete' ? C.destructive : param.id === 'edit' ? C.warning : C.primary} />
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text style={[styles.paramLabel, { color: C.foreground }]}>{param.buttonLabel}</Text>
@@ -633,7 +703,7 @@ export default function N8NScreen() {
                             }]}
                             onPress={() => updateSubParam(subject.id, editingSubParam.id, 'method', m)}
                           >
-                            <Text style={{ fontSize: 12, fontWeight: '700', color: editingSubParam.method === m ? '#FFF' : C.foreground }}>{m}</Text>
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: editingSubParam.method === m ? C.primaryForeground : C.foreground }}>{m}</Text>
                           </TouchableOpacity>
                         ))}
                       </View>
@@ -641,8 +711,8 @@ export default function N8NScreen() {
                       {editingSubParam.id !== 'fetch' && (
                         <>
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.xs, marginTop: Spacing.xs }}>
-                            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#10B981' }} />
-                            <Text style={[styles.fieldLabel, { color: '#10B981' }]}>Custom Parameter</Text>
+                            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: C.success }} />
+                            <Text style={[styles.fieldLabel, { color: C.success }]}>Custom Parameter</Text>
                           </View>
                           <Text style={[styles.fieldLabel, { color: C.mutedForeground }]}>Parameter Name</Text>
                           <TextInput
@@ -668,8 +738,8 @@ export default function N8NScreen() {
                       {editingSubParam.defaultParamName && (
                         <>
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.xs, marginTop: Spacing.sm }}>
-                            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#F59E0B' }} />
-                            <Text style={[styles.fieldLabel, { color: '#F59E0B' }]}>Default Parameter (auto)</Text>
+                            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: C.warning }} />
+                            <Text style={[styles.fieldLabel, { color: C.warning }]}>Default Parameter (auto)</Text>
                           </View>
                           <Text style={[styles.fieldLabel, { color: C.mutedForeground }]}>Parameter Name</Text>
                           <TextInput
@@ -707,11 +777,14 @@ export default function N8NScreen() {
 
                   <View style={styles.paramActions}>
                     <TouchableOpacity
-                      style={[styles.saveParamsBtn, { backgroundColor: subject.color, flex: 1 }]}
+                      style={[styles.saveParamsBtn, { backgroundColor: subject.color, flex: 1, opacity: subSavingId === subject.id ? 0.5 : 1 }]}
                       onPress={() => handleSubSaveParams(subject.id)}
+                      disabled={subSavingId === subject.id}
                     >
-                      <Ionicons name="save-outline" size={14} color="#FFF" />
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFF' }}>  Save Parameters</Text>
+                      {subSavingId === subject.id
+                        ? <ActivityIndicator size="small" color={C.primaryForeground} />
+                        : <Ionicons name="save-outline" size={14} color={C.primaryForeground} />}
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: C.primaryForeground }}>{subSavingId === subject.id ? '  Saving...' : '  Save Parameters'}</Text>
                     </TouchableOpacity>
                   </View>
 
@@ -723,8 +796,8 @@ export default function N8NScreen() {
                       : Alert.alert('Configure First', 'Save your webhook URL first.')}
                     disabled={!cfg.webhookUrl}
                   >
-                    <Ionicons name="book" size={18} color="#FFF" />
-                    <Text style={[styles.btnText, { color: '#FFF', fontSize: FontSize.md }]}>  Go to {subject.name}</Text>
+                    <Ionicons name="book" size={18} color={C.primaryForeground} />
+                    <Text style={[styles.btnText, { color: C.primaryForeground, fontSize: FontSize.md }]}>  Go to {subject.name}</Text>
                   </TouchableOpacity>
                 </View>
               )}
@@ -742,10 +815,10 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   header: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingTop: Platform.OS === 'ios' ? 50 : 0, paddingBottom: Spacing.sm,
+    paddingBottom: Spacing.sm,
     paddingHorizontal: Spacing.md, borderBottomWidth: 1,
   },
-  backBtn: { padding: Spacing.xs, width: 40, alignItems: 'center' },
+  backBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   headerCenter: { flex: 1, alignItems: 'center' },
   headerTitle: { fontSize: FontSize.lg, fontWeight: '700' },
   content: { flex: 1 },

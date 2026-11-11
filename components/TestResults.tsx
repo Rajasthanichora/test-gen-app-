@@ -1,8 +1,9 @@
-﻿import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
 import { Question, TestConfig } from '../lib/types';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme, Spacing, BorderRadius, FontSize } from '../lib/theme';
+import { pct, grade } from '../lib/utils';
 
 interface Props {
   questions: Question[];
@@ -24,18 +25,10 @@ export default function TestResults({
   const [reviewFilter, setReviewFilter] = useState<'all' | 'correct' | 'incorrect'>('all');
   const correctCount = questions.filter(q => answers[q.id] === q.correctAnswer).length;
   const incorrectCount = questions.length - correctCount;
-  const percentage = Math.round((correctCount / questions.length) * 100);
+  const percentage = pct(correctCount, questions.length);
 
-  const getGrade = (pct: number) => {
-    if (pct >= 90) return { grade: 'A+', color: '#10B981', msg: 'Outstanding!' };
-    if (pct >= 80) return { grade: 'A', color: '#10B981', msg: 'Excellent!' };
-    if (pct >= 70) return { grade: 'B', color: C.primary, msg: 'Good Job!' };
-    if (pct >= 60) return { grade: 'C', color: C.warning, msg: 'Keep Practicing!' };
-    if (pct >= 50) return { grade: 'D', color: C.warning, msg: 'Needs Improvement' };
-    return { grade: 'F', color: C.destructive, msg: 'Try Again!' };
-  };
-
-  const grade = getGrade(percentage);
+  const g = grade(percentage);
+  const gradeColor = { success: C.success, primary: C.primary, warning: C.warning, destructive: C.destructive }[g.tone];
 
   const formatTime = (s: number) => {
     const m = Math.floor(s / 60);
@@ -71,15 +64,15 @@ export default function TestResults({
           <View style={{ flex: 1 }}>
             <Text style={{ fontSize: FontSize.sm, color: C.mutedForeground }}>Your Score</Text>
             <View style={styles.scoreRow}>
-              <Text style={{ fontSize: 36, fontWeight: 'bold', color: grade.color }}>{percentage}%</Text>
-              <Text style={{ fontSize: 26, fontWeight: 'bold', color: grade.color, marginLeft: Spacing.sm }}>{grade.grade}</Text>
+              <Text style={{ fontSize: 36, fontWeight: 'bold', color: gradeColor }}>{percentage}%</Text>
+              <Text style={{ fontSize: 26, fontWeight: 'bold', color: gradeColor, marginLeft: Spacing.sm }}>{g.letter}</Text>
             </View>
-            <Text style={{ fontSize: FontSize.lg, fontWeight: '500', color: grade.color }}>{grade.msg}</Text>
+            <Text style={{ fontSize: FontSize.lg, fontWeight: '500', color: gradeColor }}>{g.label}</Text>
           </View>
           <View style={{ alignItems: 'center' }}>
-            <Ionicons name="trophy" size={36} color={grade.color} />
+            <Ionicons name="trophy" size={36} color={gradeColor} />
             <View style={[styles.progressCircleBg, { backgroundColor: C.muted }]}>
-              <View style={[styles.progressCircleFill, { width: `${percentage}%`, backgroundColor: grade.color }]} />
+              <View style={[styles.progressCircleFill, { width: `${percentage}%`, backgroundColor: gradeColor }]} />
             </View>
           </View>
         </View>
@@ -87,12 +80,12 @@ export default function TestResults({
         <View style={styles.statsGrid}>
           {[
             { icon: 'document-text-outline' as const, value: questions.length, label: 'Total Questions', color: C.primary },
-            { icon: 'checkmark-circle-outline' as const, value: correctCount, label: 'Correct', color: '#10B981' },
+            { icon: 'checkmark-circle-outline' as const, value: correctCount, label: 'Correct', color: C.success },
             { icon: 'close-circle-outline' as const, value: incorrectCount, label: 'Incorrect', color: C.destructive },
             { icon: 'timer-outline' as const, value: formatTime(timeTaken), label: 'Completion Time', color: C.primary },
           ].map((stat, i) => (
             <View key={i} style={[styles.statItem, { backgroundColor: C.muted + '40' },
-              i === 1 && { backgroundColor: '#10B981' + '08' },
+              i === 1 && { backgroundColor: C.success + '08' },
               i === 2 && { backgroundColor: C.destructive + '08' },
             ]}>
               <Ionicons name={stat.icon} size={20} color={stat.color} />
@@ -110,15 +103,15 @@ export default function TestResults({
             <Ionicons name="analytics-outline" size={16} color={C.foreground} />  Performance by Topic
           </Text>
           {Object.entries(topicPerformance).map(([topic, { correct, total }]) => {
-            const pct = Math.round((correct / total) * 100);
+            const topicPct = pct(correct, total);
             return (
               <View key={topic} style={{ gap: Spacing.xs }}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                   <Text style={{ fontSize: FontSize.sm, color: C.foreground }}>{topic}</Text>
-                  <Text style={{ fontSize: FontSize.sm, color: C.mutedForeground }}>{correct}/{total} ({pct}%)</Text>
+                  <Text style={{ fontSize: FontSize.sm, color: C.mutedForeground }}>{correct}/{total} ({topicPct}%)</Text>
                 </View>
                 <View style={[styles.progressBarBg, { backgroundColor: C.muted }]}>
-                  <View style={[styles.progressBar, { width: `${pct}%`, backgroundColor: C.primary }]} />
+                  <View style={[styles.progressBar, { width: `${topicPct}%`, backgroundColor: C.primary }]} />
                 </View>
               </View>
             );
@@ -149,47 +142,51 @@ export default function TestResults({
               style={{
                 flex: 1, paddingVertical: Spacing.sm, borderRadius: BorderRadius.sm,
                 borderWidth: 1, alignItems: 'center', justifyContent: 'center',
-                borderColor: reviewFilter === f ? (f === 'correct' ? '#10B981' : f === 'incorrect' ? C.destructive : C.primary) : C.border,
-                backgroundColor: reviewFilter === f ? (f === 'correct' ? '#10B981' + '15' : f === 'incorrect' ? C.destructive + '15' : C.primary + '15') : 'transparent',
+                borderColor: reviewFilter === f ? (f === 'correct' ? C.success : f === 'incorrect' ? C.destructive : C.primary) : C.border,
+                backgroundColor: reviewFilter === f ? (f === 'correct' ? C.success + '15' : f === 'incorrect' ? C.destructive + '15' : C.primary + '15') : 'transparent',
               }}
               onPress={() => setReviewFilter(f)}
             >
               <Text style={{
                 fontSize: FontSize.sm, fontWeight: '600', textTransform: 'capitalize',
-                color: reviewFilter === f ? (f === 'correct' ? '#10B981' : f === 'incorrect' ? C.destructive : C.primary) : C.mutedForeground,
+                color: reviewFilter === f ? (f === 'correct' ? C.success : f === 'incorrect' ? C.destructive : C.primary) : C.mutedForeground,
               }}>
                 {f === 'all' ? 'All' : f === 'correct' ? 'Correct' : 'Incorrect'}
               </Text>
             </TouchableOpacity>
           ))}
         </View>
-        {filteredQuestions.map((q, i) => {
+        {questions.map((q, origIdx) => {
           const userAnswer = answers[q.id];
           const isCorrect = userAnswer === q.correctAnswer;
+          if (reviewFilter === 'correct' && !isCorrect) return null;
+          if (reviewFilter === 'incorrect' && isCorrect) return null;
           return (
             <View key={q.id} style={[styles.reviewItem, {
-              borderColor: isCorrect ? '#10B981' + '60' : C.destructive + '60',
-              backgroundColor: isCorrect ? '#10B981' + '06' : C.destructive + '06',
+              borderColor: isCorrect ? C.success + '60' : C.destructive + '60',
+              backgroundColor: isCorrect ? C.success + '06' : C.destructive + '06',
             }]}>
               <View style={[styles.reviewNum, {
-                backgroundColor: isCorrect ? '#10B981' : C.destructive,
+                backgroundColor: isCorrect ? C.success : C.destructive,
               }]}>
-                <Text style={{ fontSize: FontSize.sm, fontWeight: '600', color: '#FFFFFF' }}>{i + 1}</Text>
+                <Text style={{ fontSize: FontSize.sm, fontWeight: '600', color: C.primaryForeground }}>{origIdx + 1}</Text>
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={{ fontSize: FontSize.md, color: C.foreground, fontWeight: '500' }}>{q.question}</Text>
                 <View style={{ marginTop: Spacing.sm, flexDirection: 'row', gap: Spacing.sm, flexWrap: 'wrap' }}>
                   <View style={[styles.answerPill, {
-                    backgroundColor: isCorrect ? '#10B981' + '12' : C.destructive + '12',
-                    borderColor: isCorrect ? '#10B981' + '30' : C.destructive + '30',
+                    backgroundColor: isCorrect ? C.success + '12' : C.destructive + '12',
+                    borderColor: isCorrect ? C.success + '30' : C.destructive + '30',
                   }]}>
-                    <Text style={{ fontSize: 11, color: isCorrect ? '#10B981' : C.destructive, fontWeight: '600' }}>
-                      Your answer: {String.fromCharCode(65 + userAnswer)}. {q.options[userAnswer]}
+                    <Text style={{ fontSize: 11, color: isCorrect ? C.success : C.destructive, fontWeight: '600' }}>
+                      {userAnswer == null
+                        ? 'Not answered'
+                        : `Your answer: ${String.fromCharCode(65 + userAnswer)}. ${q.options[userAnswer]}`}
                     </Text>
                   </View>
                   {!isCorrect && (
-                    <View style={[styles.answerPill, { backgroundColor: '#10B981' + '12', borderColor: '#10B981' + '30' }]}>
-                      <Text style={{ fontSize: 11, color: '#10B981', fontWeight: '600' }}>
+                    <View style={[styles.answerPill, { backgroundColor: C.success + '12', borderColor: C.success + '30' }]}>
+                      <Text style={{ fontSize: 11, color: C.success, fontWeight: '600' }}>
                         Correct: {String.fromCharCode(65 + q.correctAnswer)}. {q.options[q.correctAnswer]}
                       </Text>
                     </View>

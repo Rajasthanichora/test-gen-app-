@@ -1,5 +1,34 @@
-﻿import { Question, TestConfig, StoredQuestion } from './types';
-import { shuffleQuestionOptions } from './utils';
+import { Question, TestConfig, StoredQuestion } from './types';
+import { shuffleQuestionOptions, clampAnswerIndex } from './utils';
+
+// ─── Timeout + cancel for every AI fetch ───
+const AI_TIMEOUT_MS = 60000; // 60s — slow net / provider down must not spin forever
+let activeAIController: AbortController | null = null;
+
+/** Abort the in-flight AI request (cancel button). */
+export function cancelAIRequests() {
+  activeAIController?.abort();
+}
+
+/** fetch with 60s AbortController timeout + app-wide cancel support. */
+async function fetchAI(url: string, init: RequestInit, timeoutMs: number = AI_TIMEOUT_MS): Promise<Response> {
+  const ctrl = new AbortController();
+  activeAIController = ctrl;
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetchAI(url, { ...init, signal: ctrl.signal });
+  } catch (e: any) {
+    if (e?.name === 'AbortError') {
+      throw new Error(timeoutMs >= 60000
+        ? 'Request timed out (60s). Check your network or try again.'
+        : `Request timed out (${Math.round(timeoutMs / 1000)}s).`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    if (activeAIController === ctrl) activeAIController = null;
+  }
+}
 
 const SYSTEM_PROMPT = `You are an expert exam question generator specializing in creating UNIQUE, non-repetitive multiple-choice questions.
 
@@ -96,7 +125,7 @@ async function callOpenRouter(
   systemPrompt: string,
   userPrompt: string
 ): Promise<string> {
-  const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+  const response = await fetchAI('https://openrouter.ai/api/v1/chat/completions', {
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${apiKey}`,
@@ -131,11 +160,12 @@ async function callGemini(
   systemPrompt: string,
   userPrompt: string
 ): Promise<string> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  // Key in header (x-goog-api-key), not URL query — keeps it out of logs/history
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
-  const response = await fetch(url, {
+  const response = await fetchAI(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify({
       contents: [
         {
@@ -170,7 +200,7 @@ async function callMistral(
   systemPrompt: string,
   userPrompt: string
 ): Promise<string> {
-  const response = await fetch('https://api.mistral.ai/v1/chat/completions', {
+  const response = await fetchAI('https://api.mistral.ai/v1/chat/completions', {
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${apiKey}`,
@@ -236,7 +266,8 @@ function parseQuestionsResponse(
         id: `q-${Date.now()}-${index}`,
         question: questionText,
         options: Array.isArray(q.options) ? q.options.map(String) : [],
-        correctAnswer: typeof q.correctAnswer === 'number' ? q.correctAnswer : 0,
+        // AI can send answer index outside the options range — clamp or question is ungradable forever
+        correctAnswer: clampAnswerIndex(q.correctAnswer, Array.isArray(q.options) ? q.options.length : 0),
         explanation: String(q.explanation || ''),
         difficulty: config.difficulty,
         topic: String(q.topic || 'General'),
@@ -277,15 +308,15 @@ export async function chatWithAI(
   }
 
   if (provider === 'gemini') {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(activeKey)}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     const formattedContents = messages.map(m => ({
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: m.content }],
     }));
 
-    const response = await fetch(url, {
+    const response = await fetchAI(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': activeKey },
       body: JSON.stringify({
         contents: formattedContents,
         generationConfig: { temperature: 0.85, maxOutputTokens: 4000 },
@@ -311,7 +342,7 @@ async function callOpenRouterRaw(
   model: string,
   messages: { role: string; content: string }[]
 ): Promise<string> {
-  const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+  const response = await fetchAI('https://openrouter.ai/api/v1/chat/completions', {
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${apiKey}`,
@@ -341,7 +372,7 @@ async function callMistralRaw(
   model: string,
   messages: { role: string; content: string }[]
 ): Promise<string> {
-  const response = await fetch('https://api.mistral.ai/v1/chat/completions', {
+  const response = await fetchAI('https://api.mistral.ai/v1/chat/completions', {
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${apiKey}`,
@@ -400,10 +431,10 @@ export async function testModel(
 ): Promise<boolean> {
   try {
     if (provider === 'gemini') {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const response = await fetch(url, {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      const response = await fetchAI(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: 'Say OK' }] }],
           generationConfig: { maxOutputTokens: 10 },
@@ -411,7 +442,7 @@ export async function testModel(
       });
       return response.ok;
     } else if (provider === 'mistral') {
-      const response = await fetch('https://api.mistral.ai/v1/chat/completions', {
+      const response = await fetchAI('https://api.mistral.ai/v1/chat/completions', {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${apiKey}`,
@@ -425,7 +456,7 @@ export async function testModel(
       });
       return response.ok;
     } else {
-      const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      const response = await fetchAI('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${apiKey}`,
@@ -507,7 +538,7 @@ export async function fetchAvailableModels(
       // OpenRouter models API can work without auth for listing
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
-      const response = await fetch('https://openrouter.ai/api/v1/models', { headers });
+      const response = await fetchAI('https://openrouter.ai/api/v1/models', { headers }, 30000);
       if (response.ok) {
         const data = await response.json();
         const freeModels = (data.data || [])
@@ -537,9 +568,9 @@ export async function fetchAvailableModels(
       }
     } else if (provider === 'gemini') {
       if (!apiKey) return DEFAULT_GEMINI_MODELS;
-      // Fetch available Gemini models via the list API
-      const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
-      const response = await fetch(url);
+      // Fetch available Gemini models via the list API (key in header, not URL)
+      const url = `https://generativelanguage.googleapis.com/v1beta/models`;
+      const response = await fetchAI(url, { headers: { 'x-goog-api-key': apiKey } });
       if (response.ok) {
         const data = await response.json();
         const geminiModels = (data.models || [])

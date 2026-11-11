@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SimilarityReport } from '../lib/types';
 import { useTheme, Spacing, BorderRadius, FontSize } from '../lib/theme';
@@ -13,7 +13,7 @@ export default function SimilarityIndicator({ report }: Props) {
   const uniquePct = 100 - report.similarityPercentage;
 
   const getColor = () => {
-    if (report.similarityPercentage <= 10) return '#10B981';
+    if (report.similarityPercentage <= 10) return C.success;
     if (report.similarityPercentage <= 30) return C.warning;
     return C.destructive;
   };
@@ -39,13 +39,13 @@ export default function SimilarityIndicator({ report }: Props) {
         </View>
 
         <View style={[styles.statCard, { backgroundColor: C.card, borderColor: C.border }]}>
-          <View style={[styles.cornerIcon, { backgroundColor: '#10B981' + '10' }]}>
-            <Ionicons name="checkmark-circle" size={16} color="#10B981" />
+          <View style={[styles.cornerIcon, { backgroundColor: C.success + '10' }]}>
+            <Ionicons name="checkmark-circle" size={16} color={C.success} />
           </View>
           <Text style={[styles.statLabel, { color: C.mutedForeground }]}>Uniqueness</Text>
           <View style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
-            <Text style={[styles.statValue, { color: '#10B981' }]}>{uniquePct}%</Text>
-            <Text style={{ fontSize: 10, fontWeight: '700', color: '#10B981' }}>High Quality</Text>
+            <Text style={[styles.statValue, { color: C.success }]}>{uniquePct}%</Text>
+            <Text style={{ fontSize: 10, fontWeight: '700', color: C.success }}>High Quality</Text>
           </View>
         </View>
 
@@ -95,30 +95,28 @@ export default function SimilarityIndicator({ report }: Props) {
             const isHigh = item.similarity >= 0.7;
             const isMedium = item.similarity >= 0.4;
             const isLow = item.similarity < 0.4;
-            const scoreColor = isHigh ? C.destructive : isMedium ? C.warning : '#10B981';
+            const scoreColor = isHigh ? C.destructive : isMedium ? C.warning : C.success;
 
             return (
               <View key={i} style={[styles.overlapCard, {
                 backgroundColor: isHigh ? C.destructive + '06' : C.card,
-                borderColor: isHigh ? C.destructive + '30' : isMedium ? C.warning + '30' : '#10B981' + '30',
+                borderColor: isHigh ? C.destructive + '30' : isMedium ? C.warning + '30' : C.success + '30',
               }]}>
                 <View style={{ flex: 1, gap: Spacing.sm }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
-                    <View style={[styles.overlapBadge, { backgroundColor: scoreColor }]}>
-                      <Text style={styles.overlapBadgeText}>
-                        {isHigh ? 'Action Required' : isMedium ? 'Partial Overlap' : 'Unique Item'}
-                      </Text>
-                    </View>
-                    <Text style={{ fontSize: 10, fontWeight: '700', color: C.mutedForeground }}>
-                      Item #{1000 + i + 1}
+                  <View style={[styles.overlapBadge, { backgroundColor: scoreColor }]}>
+                    <Text style={[styles.overlapBadgeText, { color: C.primaryForeground }]}>
+                      {isHigh ? 'Action Required' : isMedium ? 'Partial Overlap' : 'Unique Item'}
                     </Text>
                   </View>
                   <Text style={[styles.overlapQuestion, { color: C.foreground }]} numberOfLines={2} ellipsizeMode="tail">
                     {item.newQuestion}
                   </Text>
-                  <Text style={{ fontSize: 10, fontWeight: '700', color: C.mutedForeground }}>
-                    <Ionicons name="document-text" size={12} color={C.mutedForeground} />  Source: {item.similarTo.length > 40 ? item.similarTo.slice(0, 40) + '...' : item.similarTo}
-                  </Text>
+                  <View style={styles.sourceRow}>
+                    <Ionicons name="document-text" size={12} color={C.mutedForeground} />
+                    <Text style={{ fontSize: 10, fontWeight: '700', color: C.mutedForeground, flexShrink: 1 }}>
+                      Source: {item.similarTo.length > 40 ? item.similarTo.slice(0, 40) + '...' : item.similarTo}
+                    </Text>
+                  </View>
                 </View>
 
                 <View style={[styles.overlapScoreBox, { backgroundColor: C.card, borderColor: scoreColor + '30' }]}>
@@ -132,31 +130,15 @@ export default function SimilarityIndicator({ report }: Props) {
                       backgroundColor: scoreColor,
                     }]} />
                   </View>
-                  {isHigh && (
-                    <View style={{ flexDirection: 'row', gap: Spacing.xs, marginTop: Spacing.xs }}>
-                      <TouchableOpacity style={[styles.overlapAction, { borderColor: C.destructive + '30' }]}>
-                        <Text style={{ fontSize: 9, fontWeight: '800', color: C.destructive }}>DISCARD</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity style={[styles.overlapAction, { borderColor: C.border }]}>
-                        <Text style={{ fontSize: 9, fontWeight: '800', color: C.mutedForeground }}>RE-ROLL</Text>
-                      </TouchableOpacity>
-                    </View>
-                  )}
                 </View>
               </View>
             );
           })}
 
           {report.flaggedQuestions.length > 10 && (
-            <View style={{ alignItems: 'center', paddingVertical: Spacing.md }}>
-              <Text style={{ fontSize: 10, fontWeight: '700', color: C.mutedForeground }}>
-                Showing 10 of {report.flaggedQuestions.length} results
-              </Text>
-              <TouchableOpacity style={[styles.loadMoreBtn, { backgroundColor: C.muted }]}>
-                <Ionicons name="refresh" size={14} color={C.foreground} />
-                <Text style={{ fontSize: 11, fontWeight: '600', color: C.foreground }}>  Load Detailed Report</Text>
-              </TouchableOpacity>
-            </View>
+            <Text style={{ fontSize: 10, fontWeight: '700', color: C.mutedForeground, textAlign: 'center' }}>
+              Showing 10 of {report.flaggedQuestions.length} results
+            </Text>
           )}
         </View>
       )}
@@ -184,7 +166,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row', gap: Spacing.md, alignItems: 'flex-start', flexWrap: 'wrap',
   },
   overlapBadge: { paddingHorizontal: Spacing.sm, paddingVertical: 3, borderRadius: Spacing.xs },
-  overlapBadgeText: { fontSize: 9, fontWeight: '800', color: '#FFFFFF', letterSpacing: 0.5 },
+  overlapBadgeText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.5 },
+  sourceRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.xs },
   overlapQuestion: { fontSize: FontSize.md, fontWeight: '600', lineHeight: 20 },
   overlapScoreBox: {
     padding: Spacing.md, borderRadius: BorderRadius.lg, borderWidth: 1,
@@ -194,6 +177,4 @@ const styles = StyleSheet.create({
   overlapScoreValue: { fontSize: 18, fontWeight: '900' },
   overlapBarBg: { height: 10, borderRadius: 5, overflow: 'hidden' },
   overlapBar: { height: '100%', borderRadius: 5 },
-  overlapAction: { flex: 1, paddingVertical: Spacing.xs, borderRadius: Spacing.xs, borderWidth: 1, alignItems: 'center' },
-  loadMoreBtn: { flexDirection: 'row', alignItems: 'center', gap: Spacing.xs, paddingVertical: Spacing.md, paddingHorizontal: Spacing.lg, borderRadius: Spacing.sm, marginTop: Spacing.sm },
 });

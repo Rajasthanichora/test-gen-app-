@@ -19,7 +19,7 @@
   </p>
   
   <p align="center">
-    <img src="https://img.shields.io/badge/version-1.2.0-blue?style=flat-square" alt="Version 1.2.0"/>
+    <img src="https://img.shields.io/badge/version-1.4.0-blue?style=flat-square" alt="Version 1.4.0"/>
     <img src="https://img.shields.io/badge/platform-Android%20%7C%20iOS%20%7C%20Web-brightgreen?style=flat-square" alt="Platform"/>
     <img src="https://img.shields.io/badge/license-MIT-orange?style=flat-square" alt="License"/>
     <img src="https://img.shields.io/badge/AI-OpenRouter%20%7C%20Gemini%20%7C%20Mistral-purple?style=flat-square" alt="AI Providers"/>
@@ -52,8 +52,8 @@ Generate intelligent, customized tests from your study materials with support fo
 - **Fair Testing** - Prevent answer memorization by varying question presentation
 
 ### Document Upload & Processing
-- Upload PDF, DOCX, and TXT files for automatic text extraction
-- Built-in document parser handles multiple formats seamlessly
+- Upload DOCX and TXT files for automatic text extraction (PDF is not supported)
+- DOCX parsed via Mammoth, TXT read as plain text
 - **Saved Documents** - Store and reuse uploaded documents across sessions
 - **File Similarity Detection** - Prevents duplicate questions from previously used content
 - **Paste Notes Directly** - Quick input option without file upload
@@ -92,11 +92,44 @@ Generate intelligent, customized tests from your study materials with support fo
 - **Custom Instructions** - Personalized AI response behavior
 - **App Logs** - Debug and event logs for troubleshooting
 
-### Manual Test Generation
-- Create custom tests by pasting JSON-formatted questions
-- Full control over question content, answers, and explanations
-- Ideal for educators preparing specific question banks
-- Works offline - no API key required
+### Advanced Test Workspace
+A single unified workspace for AI-generated and manual tests:
+
+- **AI Test Generation** - Configure provider, model, difficulty, language, and question count in one screen
+- **Manual Test Generation** - Paste JSON-formatted questions to build custom tests offline (no API key required)
+- **Full Section Integration** - Sections, groups, documents, and history accessible from the same screen
+- **Similarity Detection** - Built-in duplicate question prevention before the test starts
+
+### Topic Map Editor (Settings → Know)
+- **Built-in Topic Names** - Define topic tiles and group them into custom modules per subject
+- **Module Customization** - Pick colors and icons for each module; autosaves on every edit
+- **One-Tap Undo** - Accidental module delete? Restore it instantly
+- **Stable Keys** - Maps are tied to subject IDs, so renaming a subject never orphans its topic map
+- **Electrician Defaults** - Original Electrician modules seeded automatically until you save your own
+
+### Question Flag System
+- **Color-Coded Flags** - Mark questions with flags (red/orange/green) during quizzes and in the question bank
+- **Consistent Everywhere** - One shared flag mechanism across Electrician and every subject database
+- **Self-Check Script** - `node scripts/check-flags.mjs` verifies the flag rules
+
+### Unified MCQ Database
+- **Single Mechanism** - Electrician and subject question banks share one MCQ engine (`lib/mcq-db.ts`)
+- **Bilingual Questions** - Hindi and English variants with explanations for every question
+- **Namespaced Storage** - Each subject gets its own isolated database, no cross-contamination
+
+### Known Subjects & Smart Styling
+- **Built-in Subject Names** - Electrician, Maths, Reasoning, Punjab Gk, India Gk, Rajasthan Gk, English, Hindi and more get fixed colors and icons
+- **Random Styling** - Unknown subjects automatically get a random color + icon combo
+
+### Improved N8N Integration
+- **POST Support** - Question params now travel in a JSON body instead of the URL (fixes URL length limit crashes)
+- **Shared Request Builder** - One mechanism for Electrician and every subject mode
+- **N8N Results History** - Quiz scores from n8n workflows saved to a capped history (last 200)
+
+### Stability & UX
+- **Error Boundary** - Render crashes now show a friendly "Something went wrong" screen with one-tap recovery instead of a black screen
+- **Cross-Platform Confirm Dialogs** - Delete/clear/reset flows now work on web too (`window.confirm` fallback)
+- **Safe Area Padding** - Header safe-area insets on main screens for notches and dynamic islands
 
 ### Subject & Electrician Mode
 - **Subject-wise Quiz Database** - Pre-built question banks for different subjects
@@ -104,8 +137,8 @@ Generate intelligent, customized tests from your study materials with support fo
 - **N8N Integration** - Workflow automation for custom test pipelines
 
 ### Safe Area & Notch Support
-- Proper safe area handling for devices with notches and dynamic islands
-- Content stays visible below notch/status bar on all devices
+- Main screens pad their headers for notches and dynamic islands via safe-area insets
+- Not yet applied everywhere: the Advanced (AI/Manual test) workspace does not handle safe areas
 
 ---
 
@@ -213,8 +246,7 @@ npx expo export --platform web
 | Navigation | Expo Router (file-based routing) |
 | State Management | React hooks + AsyncStorage |
 | AI Integration | OpenRouter API, Google Gemini, Mistral AI |
-| File Processing | Mammoth (DOCX), custom parsers |
-| Backend (optional) | Supabase |
+| File Processing | Mammoth (DOCX), plain text (TXT) |
 | Icons | @expo/vector-icons (Ionicons) |
 | UI | Custom dark theme with full theming system |
 
@@ -225,6 +257,7 @@ exam-forge-ai/
   app/                    Expo Router screens
     _layout.tsx           Root layout + navigation + safe area
     index.tsx             Home screen (quiz, results, sections)
+    advanced.tsx          AI + Manual test workspace
     settings.tsx          App settings + AI config
     api-settings.tsx      AI provider configuration
     ai-chat.tsx           AI chat assistant
@@ -238,13 +271,13 @@ exam-forge-ai/
     ShuffleScreen.tsx     Question & option shuffler
     FileUpload.tsx        Document upload handler
     Header.tsx            Custom header with safe area
-    ManualTestGen.tsx     Manual test creation
+    ErrorBoundary.tsx     Crash recovery screen
     QuizInterface.tsx     Interactive quiz component
     SavedDocuments.tsx    Saved document manager
     SectionHistory.tsx    Section-wise history
     SectionSidebar.tsx    Section navigation sidebar
     SimilarityIndicator.tsx Duplicate question detector
-    TestConfigForm.tsx    Test configuration form
+    TopicMapEditor.tsx    Topic module editor (Settings → Know)
     TestResults.tsx       Results display + grading
   lib/                    Core utilities
     api.ts                AI provider API integration
@@ -257,9 +290,17 @@ exam-forge-ai/
     theme.tsx             Dark theme system
     backup.ts             Data backup & restore
     logs.ts               App event logs
-    utils.ts              Shared utility functions
+    utils.ts              Shared utilities (flags, helpers)
+    confirm.ts            Cross-platform confirm dialogs
+    mcq-db.ts             Unified MCQ engine (Electrician + subjects)
     electrician-db.ts     Electrician question database
     subject-db.ts         Subject question database
+    topic-map.ts          Topic map storage & defaults
+    known-subjects.ts     Built-in subject names + styling
+    n8n-request.ts        N8N request builder (GET/POST)
+    n8n-results.ts        N8N quiz result history
+  scripts/                Maintenance scripts
+    check-flags.mjs       Flag rules self-check
   assets/                 Static assets (icons, splash)
   screenshots/            App screenshots
 ```
@@ -268,14 +309,32 @@ exam-forge-ai/
 
 ## Changelog
 
-### v1.2.0 (Latest)
-- **Safe Area Fix** - Proper notch/dynamic island support on Android devices
+### v1.4.0 (Latest)
+- **Advanced Test Workspace** - Unified AI + manual test generation in a single screen (`advanced.tsx`)
+- **Topic Map Editor** - Customize built-in topic names and modules per subject with colors, icons, autosave, and one-tap undo
+- **Unified MCQ Database** - Single MCQ engine shared by Electrician and all subject banks (`lib/mcq-db.ts`)
+- **Question Flag System** - Color-coded question flags across quiz and question banks, with a self-check script
+- **Known Subjects** - Built-in subject names (Maths, Reasoning, GK, languages, etc.) with fixed colors and icons
+- **N8N POST Support** - Params sent as JSON body, fixing URL length limit crashes; shared request builder for all modes
+- **N8N Results History** - N8N quiz scores saved to a capped history (last 200)
+- **Error Boundary** - Friendly crash recovery screen instead of a black screen
+- **Cross-Platform Confirm Dialogs** - Destructive flows now work on web (`window.confirm` fallback)
+- **Refactor** - Removed `ManualTestGen.tsx`, `TestConfigForm.tsx`, and `lib/supabase.ts` (replaced by the unified workspace)
+
+### v1.3.0
+- Production build with updated dependencies and build fixes
+- Hermes engine enabled for Android (required by reanimated)
+- reanimated + worklets + libhermes patch fixes
+- Lockfile regenerated with npm 10 for EAS compatibility
+
+### v1.2.0
+- **Safe Area Padding** - Header safe-area insets on main screens
 - **Subject Mode** - Pre-built question banks for different subjects
 - **Electrician Mode** - Specialized quiz mode for electrician trade questions
 - **N8N Integration** - Workflow automation for custom test pipelines
 - **Enhanced Quiz Interface** - Improved UI/UX for quiz experience
 - **Lockfile Fix** - Regenerated with npm 10 for EAS build compatibility
-- **Dependency Updates** - React Native 0.85.3, Expo SDK 56, Reanimated 4.4.1
+- **Dependency Updates** - React Native 0.85.3, Expo SDK 56
 
 ### v1.1.0
 - AI Chat Assistant with multi-provider support

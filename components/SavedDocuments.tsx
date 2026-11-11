@@ -3,6 +3,7 @@ import { View, Text, TouchableOpacity, StyleSheet, ScrollView, Modal, Alert } fr
 import { Ionicons } from '@expo/vector-icons';
 import { SavedDocument, UploadedFile } from '../lib/types';
 import { useTheme, FontSize, Spacing, BorderRadius } from '../lib/theme';
+import { confirmAction } from '../lib/confirm';
 import { formatFileSize } from '../lib/utils';
 import FileUpload from './FileUpload';
 
@@ -96,10 +97,7 @@ export default function SavedDocuments({
                   <Ionicons name="eye-outline" size={16} color={C.mutedForeground} />
                 </TouchableOpacity>
                 <TouchableOpacity onPress={(e) => { if(e && e.stopPropagation) e.stopPropagation();
-                  Alert.alert('Delete Document?', `Delete "${doc.name}"?`, [
-                    { text: 'Cancel', style: 'cancel' },
-                    { text: 'Delete', style: 'destructive', onPress: () => onRemoveDocument(doc.id) },
-                  ]);
+                  confirmAction('Delete Document?', `Delete "${doc.name}"?`, () => onRemoveDocument(doc.id), 'Delete');
                 }}>
                   <Ionicons name="trash-outline" size={16} color={C.mutedForeground} />
                 </TouchableOpacity>
@@ -151,7 +149,7 @@ export default function SavedDocuments({
                 <Ionicons name="document-text-outline" size={20} color={C.foreground} />
                 <Text style={{ fontSize: FontSize.md, color: C.foreground, fontWeight: '600' }} numberOfLines={1}>{previewDoc?.name}</Text>
               </View>
-              <TouchableOpacity onPress={() => setPreviewDoc(null)} style={{ padding: Spacing.xs, marginLeft: Spacing.sm }}>
+              <TouchableOpacity onPress={() => setPreviewDoc(null)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} style={{ padding: Spacing.sm, marginLeft: Spacing.sm }}>
                 <Ionicons name="close" size={22} color={C.mutedForeground} />
               </TouchableOpacity>
             </View>

@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, ActivityIndicator, Alert, Platform, Linking } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { useTheme, Spacing, BorderRadius, FontSize } from '../lib/theme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useTheme, Spacing, BorderRadius, FontSize, HIT_SIZE } from '../lib/theme';
 import { AppStorage } from '../lib/storage';
 import { testModel, fetchAvailableModels } from '../lib/api';
 import { WorkingModel } from '../lib/types';
@@ -63,6 +64,7 @@ const DEFAULT_MISTRAL_MODELS: WorkingModel[] = [
 export default function ApiSettingsScreen() {
   const router = useRouter();
   const { colors: C, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
 
   // OpenRouter state
   const [orKey, setOrKey] = useState('');
@@ -71,7 +73,6 @@ export default function ApiSettingsScreen() {
   const [selectedOR, setSelectedOR] = useState('');
   const [orModels, setOrModels] = useState<WorkingModel[]>([]);
   const [showORSelector, setShowORSelector] = useState(false);
-  const [orSaving, setOrSaving] = useState(false);
 
   // Gemini state
   const [geminiKey, setGeminiKey] = useState('');
@@ -80,7 +81,6 @@ export default function ApiSettingsScreen() {
   const [selectedGemini, setSelectedGemini] = useState('');
   const [geminiModels, setGeminiModels] = useState<WorkingModel[]>([]);
   const [showGeminiSelector, setShowGeminiSelector] = useState(false);
-  const [geminiSaving, setGeminiSaving] = useState(false);
   // Mistral AI state
   const [mistralKey, setMistralKey] = useState("");
   const [mistralSaved, setMistralSaved] = useState(false);
@@ -88,8 +88,6 @@ export default function ApiSettingsScreen() {
   const [selectedMistral, setSelectedMistral] = useState("");
   const [mistralModels, setMistralModels] = useState<WorkingModel[]>([]);
   const [showMistralSelector, setShowMistralSelector] = useState(false);
-  const [mistralSaving, setMistralSaving] = useState(false);
-
 
   // Active provider state
   const [activeProvider, setActiveProvider] = useState<'openrouter' | 'gemini' | 'mistral'>('openrouter');
@@ -137,23 +135,23 @@ export default function ApiSettingsScreen() {
       // Always fetch OpenRouter models (public endpoint works without key)
       fetchAvailableModels('openrouter', storedOR).then(m => {
         setAllApiModels(p => ({...p, openrouter: m}));
-        logAction(`Fetched ${m.length} OpenRouter free models.`, '#10B981');
+        logAction(`Fetched ${m.length} OpenRouter free models.`, C.success);
       }).catch(() => {
-        logAction('OpenRouter: Using default model list.', '#F59E0B');
+        logAction('OpenRouter: Using default model list.', C.warning);
       });
       if (storedGemini) {
         logAction('Pinging Google AI Studio endpoint...');
         fetchAvailableModels('gemini', storedGemini).then(m => {
           setAllApiModels(p => ({...p, gemini: m}));
-          logAction(`Fetched ${m.length} Gemini models.`, '#10B981');
+          logAction(`Fetched ${m.length} Gemini models.`, C.success);
         }).catch(() => {
-          logAction('Gemini: Using default model list.', '#F59E0B');
+          logAction('Gemini: Using default model list.', C.warning);
         });
       }
       if (storedMistral) {
         logAction('Pinging Mistral AI endpoint...');
         setAllApiModels(p => ({...p, mistral: []}));
-        logAction('Mistral: Using default model list.', '#10B981');
+        logAction('Mistral: Using default model list.', C.success);
       }
       logAction(`Active operator: ${provider === 'openrouter' ? 'OpenRouter' : provider === 'gemini' ? 'Gemini' : 'Mistral AI'}`, C.warning);
       logAction('Diagnostic sequence complete.', C.mutedForeground);
@@ -169,18 +167,18 @@ export default function ApiSettingsScreen() {
       if (provider === 'openrouter') {
         await AppStorage.setOpenRouterKey(key);
         setOrSaved(true);
-        logAction('OpenRouter API key saved successfully.', '#10B981');
+        logAction('OpenRouter API key saved successfully.', C.success);
       } else if (provider === 'gemini') {
         await AppStorage.setGeminiKey(key);
         setGeminiSaved(true);
-        logAction('Gemini API key saved successfully.', '#10B981');
+        logAction('Gemini API key saved successfully.', C.success);
       } else if (provider === 'mistral') {
         await AppStorage.setMistralKey(key);
         setMistralSaved(true);
-        logAction('Mistral AI API key saved successfully.', '#10B981');
+        logAction('Mistral AI API key saved successfully.', C.success);
       }
     } catch (err) {
-      logAction(`Failed to save ${provider} API key.`, '#F43F5E');
+      logAction(`Failed to save ${provider} API key.`, C.destructive);
     } finally { setIsSaving(false); }
   };
 
@@ -189,17 +187,17 @@ export default function ApiSettingsScreen() {
       await AppStorage.removeOpenRouterKey();
       setOrKey('');
       setOrSaved(false);
-      logAction('OpenRouter API key removed from storage.', '#F43F5E');
+      logAction('OpenRouter API key removed from storage.', C.destructive);
     } else if (provider === 'gemini') {
       await AppStorage.removeGeminiKey();
       setGeminiKey('');
       setGeminiSaved(false);
-      logAction('Gemini API key removed from storage.', '#F43F5E');
+      logAction('Gemini API key removed from storage.', C.destructive);
     } else if (provider === 'mistral') {
       await AppStorage.removeMistralKey();
       setMistralKey('');
       setMistralSaved(false);
-      logAction('Mistral AI API key removed from storage.', '#F43F5E');
+      logAction('Mistral AI API key removed from storage.', C.destructive);
     }
   };
 
@@ -208,10 +206,10 @@ export default function ApiSettingsScreen() {
     try {
       await AppStorage.setAiProvider(provider);
       setActiveProvider(provider);
-      logAction(`Operator activated: ${provider === 'openrouter' ? 'OpenRouter' : provider === 'gemini' ? 'Gemini' : 'Mistral AI'} � active app-wide.`, '#10B981');
+      logAction(`Operator activated: ${provider === 'openrouter' ? 'OpenRouter' : provider === 'gemini' ? 'Gemini' : 'Mistral AI'} → active app-wide.`, C.success);
       setTimeout(() => setActivating(null), 1500);
     } catch {
-      logAction(`Failed to activate ${provider}.`, '#F43F5E');
+      logAction(`Failed to activate ${provider}.`, C.destructive);
       setActivating(null);
     }
   };
@@ -231,7 +229,7 @@ export default function ApiSettingsScreen() {
       setShowMistralSelector(false);
     }
     const label = model.split('/').pop() || model;
-    logAction(`Model selected: ${label} via ${provider}`, '#10B981');
+    logAction(`Model selected: ${label} via ${provider}`, C.success);
   };
 
   const handleTestSingle = async (model: WorkingModel) => {
@@ -253,12 +251,12 @@ export default function ApiSettingsScreen() {
       const workingModels = models.filter(m => m.working && m.lastTested);
       if (workingModels.length > 0) await AppStorage.setTestedModels(model.provider, workingModels);
       if (result) {
-        logAction(`? ${model.label} � working (saved in memory).`, '#10B981');
+        logAction(`✓ ${model.label} → working (saved in memory).`, C.success);
       } else {
-        logAction(`? ${model.label} � failed (not kept in memory).`, '#F43F5E');
+        logAction(`✗ ${model.label} → failed (not kept in memory).`, C.destructive);
       }
     } catch {
-      logAction(`? ${model.label} � error during test.`, '#F43F5E');
+      logAction(`✗ ${model.label} → error during test.`, C.destructive);
     } finally { setTestingModels(p => ({...p, [model.model]: false})); }
   };
 
@@ -283,7 +281,7 @@ export default function ApiSettingsScreen() {
     const workingModels = models.filter(m => m.working && m.lastTested);
     if (workingModels.length > 0) await AppStorage.setTestedModels(provider, workingModels);
     const working = models.filter(m => m.working).length;
-    logAction(`Test All complete: ${working}/${models.length} models working (${working} saved in memory).`, working > 0 ? '#10B981' : '#F43F5E');
+    logAction(`Test All complete: ${working}/${models.length} models working (${working} saved in memory).`, working > 0 ? C.success : C.destructive);
     setTestAllRunning(p => ({...p, [provider]: false}));
   };
 
@@ -323,7 +321,7 @@ export default function ApiSettingsScreen() {
     }));
     const workingModels = tested.filter(m => m.working);
     const failedModels = tested.filter(m => !m.working);
-    // Priority: working (top) ? untested (middle) ? failed (bottom)
+    // Priority: working (top) → untested (middle) → failed (bottom)
     return [...workingModels, ...untestedModels, ...failedModels];
   };
 
@@ -347,7 +345,6 @@ export default function ApiSettingsScreen() {
     keyValue: string,
     setKeyValue: (v: string) => void,
     keySaved: boolean,
-    saving: boolean,
     showKey: boolean,
     setShowKey: (v: boolean) => void,
     title: string,
@@ -356,11 +353,11 @@ export default function ApiSettingsScreen() {
     <View style={[styles.credentialBlock, { borderColor: C.border }]}>
       <View style={styles.credentialHeader}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
-          <View style={[styles.providerBadge, { backgroundColor: provider === 'openrouter' ? C.primary + '15' : provider === 'gemini' ? '#10B981' + '15' : '#8B5CF6' + '15' }]}>
+          <View style={[styles.providerBadge, { backgroundColor: provider === 'openrouter' ? C.primary + '15' : provider === 'gemini' ? C.success + '15' : C.primary + '15' }]}>
             <Ionicons
               name={provider === 'openrouter' ? 'globe-outline' : provider === 'gemini' ? 'logo-google' : 'sparkles'}
               size={16}
-              color={provider === 'openrouter' ? C.primary : provider === 'gemini' ? '#10B981' : '#8B5CF6'}
+              color={provider === 'openrouter' ? C.primary : provider === 'gemini' ? C.success : C.primary}
             />
           </View>
           <Text style={[styles.credentialTitle, { color: C.foreground }]}>{title}</Text>
@@ -381,7 +378,10 @@ export default function ApiSettingsScreen() {
             else if (provider === 'mistral') setMistralSaved(false);
           }}
         />
-        <TouchableOpacity style={styles.eyeBtn} onPress={() => setShowKey(!showKey)}>
+        <TouchableOpacity
+          style={styles.eyeBtn}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          onPress={() => setShowKey(!showKey)}>
           <Ionicons name={showKey ? 'eye-off' : 'eye'} size={22} color={C.mutedForeground} />
         </TouchableOpacity>
       </View>
@@ -391,7 +391,7 @@ export default function ApiSettingsScreen() {
           style={[
             styles.saveKeyBtn,
             {
-              backgroundColor: keySaved ? (provider === 'openrouter' ? C.primary : provider === 'gemini' ? '#10B981' : '#8B5CF6') : (provider === 'openrouter' ? C.primary : provider === 'gemini' ? '#10B981' : '#8B5CF6'),
+              backgroundColor: keySaved ? (provider === 'openrouter' ? C.primary : provider === 'gemini' ? C.success : C.primary) : (provider === 'openrouter' ? C.primary : provider === 'gemini' ? C.success : C.primary),
               opacity: !keyValue || isSaving ? 0.5 : 1,
             },
           ]}
@@ -411,8 +411,8 @@ export default function ApiSettingsScreen() {
           <>
             <TouchableOpacity
               style={[styles.activateBtn, {
-                backgroundColor: activeProvider === provider ? '#10B981' : C.muted,
-                borderColor: activeProvider === provider ? '#10B981' : C.border,
+                backgroundColor: activeProvider === provider ? C.success : C.muted,
+                borderColor: activeProvider === provider ? C.success : C.border,
               }]}
               onPress={() => handleSetActiveProvider(provider)}
               disabled={activeProvider === provider}
@@ -420,10 +420,10 @@ export default function ApiSettingsScreen() {
               <Ionicons
                 name={activeProvider === provider ? 'checkmark-circle' : 'flash-outline'}
                 size={14}
-                color={activeProvider === provider ? '#FFFFFF' : C.foreground}
+                color={activeProvider === provider ? C.primaryForeground : C.foreground}
               />
               <Text style={[styles.keyBtnText, {
-                color: activeProvider === provider ? '#FFFFFF' : C.foreground,
+                color: activeProvider === provider ? C.primaryForeground : C.foreground,
                 fontSize: 11,
               }]}>
                 {activating === provider ? '...' : activeProvider === provider ? '  Active' : '  Activate'}
@@ -442,8 +442,8 @@ export default function ApiSettingsScreen() {
 
       {keySaved && (
         <View style={styles.savedIndicator}>
-          <Ionicons name="shield-checkmark" size={14} color="#10B981" />
-          <Text style={[styles.savedText, { color: '#10B981' }]}>
+          <Ionicons name="shield-checkmark" size={14} color={C.success} />
+          <Text style={[styles.savedText, { color: C.success }]}>
             API key stored securely on device
           </Text>
         </View>
@@ -462,7 +462,7 @@ export default function ApiSettingsScreen() {
   ) => (
     <View>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, marginBottom: Spacing.sm }}>
-        <View style={[styles.providerBadge, { backgroundColor: provider === 'openrouter' ? C.primary + '15' : provider === 'gemini' ? '#10B981' + '15' : '#8B5CF6' + '15' }]}>
+        <View style={[styles.providerBadge, { backgroundColor: provider === 'openrouter' ? C.primary + '15' : provider === 'gemini' ? C.success + '15' : C.primary + '15' }]}>
           <Ionicons
             name={provider === 'openrouter' ? 'globe-outline' : provider === 'gemini' ? 'logo-google' : 'sparkles'}
             size={16}
@@ -494,6 +494,7 @@ export default function ApiSettingsScreen() {
             <Text style={[styles.modelListTitle, { color: C.mutedForeground }]}>Free Models</Text>
             <TouchableOpacity
               style={[styles.testAllSmBtn, { borderColor: C.border }]}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
               onPress={() => handleTestAll(provider)}
               disabled={!(provider === 'openrouter' ? orKey : provider === 'gemini' ? geminiKey : mistralKey) || testAllRunning[provider]}>
               {testAllRunning[provider] ? (
@@ -507,7 +508,7 @@ export default function ApiSettingsScreen() {
             <TouchableOpacity key={model.model}
               style={[styles.modelItem, selected === model.model && { backgroundColor: accentColor + '12', borderColor: accentColor + '40' }]}
               onPress={() => handleSelectModel(provider, model.model)}>
-              <View style={[styles.radio, selected === model.model && { borderColor: accentColor, backgroundColor: accentColor + '20' }]}>
+              <View style={[styles.radio, { borderColor: C.border }, selected === model.model && { borderColor: accentColor, backgroundColor: accentColor + '20' }]}>
                 {selected === model.model && <View style={[styles.radioInner, { backgroundColor: accentColor }]} />}
               </View>
               <View style={{ flex: 1 }}>
@@ -516,26 +517,30 @@ export default function ApiSettingsScreen() {
               </View>
               {model.lastTested && model.working ? (
                 // Show "Retest" for previously tested working models
-                <TouchableOpacity style={[styles.testSmBtn, { backgroundColor: '#10B981' + '15', borderColor: '#10B981' + '40' }]}
+                <TouchableOpacity
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  style={[styles.testSmBtn, { backgroundColor: C.success + '15', borderColor: C.success + '40' }]}
                   onPress={() => handleTestSingle(model)}
                   disabled={!(provider === 'openrouter' ? orKey : provider === 'gemini' ? geminiKey : mistralKey) || testingModels[model.model]}>
                   {testingModels[model.model] ? (
-                    <ActivityIndicator size="small" color="#10B981" />
+                    <ActivityIndicator size="small" color={C.success} />
                   ) : (
                     <>
-                      <Ionicons name="checkmark-circle" size={14} color="#10B981" />
-                      <Text style={[styles.testSmBtnText, { color: '#10B981', marginLeft: 4 }]}>Retest</Text>
+                      <Ionicons name="checkmark-circle" size={14} color={C.success} />
+                      <Text style={[styles.testSmBtnText, { color: C.success, marginLeft: 4 }]}>Retest</Text>
                     </>
                   )}
                 </TouchableOpacity>
               ) : (
-                <TouchableOpacity style={[styles.testSmBtn, { backgroundColor: C.card, borderColor: C.border }]}
+                <TouchableOpacity
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  style={[styles.testSmBtn, { backgroundColor: C.card, borderColor: C.border }]}
                   onPress={() => handleTestSingle(model)}
                   disabled={!(provider === 'openrouter' ? orKey : provider === 'gemini' ? geminiKey : mistralKey) || testingModels[model.model]}>
                   {testingModels[model.model] ? (
                     <ActivityIndicator size="small" color={C.foreground} />
                   ) : (
-                    <Text style={[styles.testSmBtnText, { color: C.foreground }]}>?Test</Text>
+                    <Text style={[styles.testSmBtnText, { color: C.foreground }]}>→ Test</Text>
                   )}
                 </TouchableOpacity>
               )}
@@ -548,7 +553,7 @@ export default function ApiSettingsScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: C.background }]}>
-      <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border }]}>
+      <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border, paddingTop: insets.top + Spacing.sm }]}>
         <View style={styles.headerRow}>
           <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
             <Ionicons name="arrow-back" size={22} color={C.foreground} />
@@ -582,7 +587,7 @@ export default function ApiSettingsScreen() {
           <View style={{ flexDirection: 'column', gap: Spacing.sm }}>
             {(['openrouter', 'gemini', 'mistral'] as const).map(provider => {
               const isActive = activeProvider === provider;
-              const accentColor = provider === 'openrouter' ? C.primary : provider === 'gemini' ? '#10B981' : '#8B5CF6';
+              const accentColor = provider === 'openrouter' ? C.primary : provider === 'gemini' ? C.success : C.primary;
               return (
                 <TouchableOpacity
                   key={provider}
@@ -612,9 +617,9 @@ export default function ApiSettingsScreen() {
                     </Text>
                   </View>
                   {isActive && (
-                    <View style={[styles.activeBadge, { backgroundColor: '#10B981', marginTop: 0 }]}>
-                      <Ionicons name="checkmark-circle" size={12} color="#FFFFFF" />
-                      <Text style={{ fontSize: 9, fontWeight: '800', color: '#FFFFFF', letterSpacing: 0.5 }}>
+                    <View style={[styles.activeBadge, { backgroundColor: C.success, marginTop: 0 }]}>
+                      <Ionicons name="checkmark-circle" size={12} color={C.primaryForeground} />
+                      <Text style={{ fontSize: 9, fontWeight: '800', color: C.primaryForeground, letterSpacing: 0.5 }}>
                         {' '}ACTIVE
                       </Text>
                     </View>
@@ -625,8 +630,8 @@ export default function ApiSettingsScreen() {
           </View>
           {activeProvider && (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.xs, marginTop: Spacing.sm }}>
-              <Ionicons name="checkmark-circle" size={16} color="#10B981" />
-              <Text style={{ fontSize: FontSize.sm, color: '#10B981', fontWeight: '600' }}>
+              <Ionicons name="checkmark-circle" size={16} color={C.success} />
+              <Text style={{ fontSize: FontSize.sm, color: C.success, fontWeight: '600' }}>
                 {activeProvider === 'openrouter' ? 'OpenRouter' : activeProvider === 'gemini' ? 'Gemini' : 'Mistral AI'} is active app-wide
               </Text>
             </View>
@@ -645,7 +650,7 @@ export default function ApiSettingsScreen() {
 
           {renderCredentialSection(
             'openrouter',
-            orKey, setOrKey, orSaved, orSaving, showORKey, setShowORKey,
+            orKey, setOrKey, orSaved, showORKey, setShowORKey,
             'OpenRouter API Access',
             'sk-or-v1-...',
           )}
@@ -654,14 +659,14 @@ export default function ApiSettingsScreen() {
 
           {renderCredentialSection(
             'gemini',
-            geminiKey, setGeminiKey, geminiSaved, geminiSaving, showGeminiKey, setShowGeminiKey,
+            geminiKey, setGeminiKey, geminiSaved, showGeminiKey, setShowGeminiKey,
             'Google Gemini API',
             'Enter your Google AI Studio key...',
           )}
 
           {renderCredentialSection(
             'mistral',
-            mistralKey, setMistralKey, mistralSaved, mistralSaving, showMistralKey, setShowMistralKey,
+            mistralKey, setMistralKey, mistralSaved, showMistralKey, setShowMistralKey,
             'Mistral AI API',
             'Enter Mistral AI API key...',
           )}
@@ -669,8 +674,8 @@ export default function ApiSettingsScreen() {
 
         <View style={[styles.card, { backgroundColor: C.card, borderColor: C.border }]}>
           <View style={[styles.cardHeader, { borderBottomColor: C.border }]}>
-            <View style={[styles.cardIcon, { backgroundColor: isDark ? 'transparent' : '#10B981' + '12' }]}>
-              <Ionicons name="server-outline" size={18} color="#10B981" />
+            <View style={[styles.cardIcon, { backgroundColor: isDark ? 'transparent' : C.success + '12' }]}>
+              <Ionicons name="server-outline" size={18} color={C.success} />
             </View>
             <Text style={[styles.cardHeaderText, { color: C.foreground }]}>Model Architecture</Text>
           </View>
@@ -681,8 +686,8 @@ export default function ApiSettingsScreen() {
 
           {selectedOR && (
             <View style={[styles.selectedModelInfo, { backgroundColor: C.muted, borderColor: C.border }]}>
-              <Ionicons name="checkmark-circle" size={14} color="#10B981" />
-              <Text style={[styles.selectedModelInfoText, { color: '#10B981' }]}>
+              <Ionicons name="checkmark-circle" size={14} color={C.success} />
+              <Text style={[styles.selectedModelInfoText, { color: C.success }]}>
                 Model selected: {getSelectedLabel('openrouter')}
               </Text>
             </View>
@@ -704,12 +709,12 @@ export default function ApiSettingsScreen() {
 
           {geminiSaved ? (
             <>
-          {renderModelSelector('gemini', selectedGemini, showGeminiSelector, setShowGeminiSelector, geminiAllList, '#10B981')}
+          {renderModelSelector('gemini', selectedGemini, showGeminiSelector, setShowGeminiSelector, geminiAllList, C.success)}
 
           {selectedGemini && (
             <View style={[styles.selectedModelInfo, { backgroundColor: C.muted, borderColor: C.border }]}>
-              <Ionicons name="checkmark-circle" size={14} color="#10B981" />
-              <Text style={[styles.selectedModelInfoText, { color: '#10B981' }]}>
+              <Ionicons name="checkmark-circle" size={14} color={C.success} />
+              <Text style={[styles.selectedModelInfoText, { color: C.success }]}>
                 Model selected: {getSelectedLabel('gemini')}
               </Text>
             </View>
@@ -734,13 +739,13 @@ export default function ApiSettingsScreen() {
           {renderModelSelector(
             'mistral',
             selectedMistral, showMistralSelector, setShowMistralSelector, mistralAllList,
-            '#8B5CF6',
+            C.primary,
           )}
 
           {selectedMistral && (
             <View style={[styles.selectedModelInfo, { backgroundColor: C.muted, borderColor: C.border }]}>
-              <Ionicons name="checkmark-circle" size={14} color="#8B5CF6" />
-              <Text style={[styles.selectedModelInfoText, { color: '#8B5CF6' }]}>
+              <Ionicons name="checkmark-circle" size={14} color={C.primary} />
+              <Text style={[styles.selectedModelInfoText, { color: C.primary }]}>
                 Model selected: {getSelectedLabel('mistral')}
               </Text>
             </View>
@@ -761,24 +766,24 @@ export default function ApiSettingsScreen() {
 
 
         <View style={[styles.notice, {
-          backgroundColor: isDark ? C.primary + '06' : '#EEF2FF',
-          borderColor: isDark ? C.primary + '15' : '#C7D2FE',
+          backgroundColor: isDark ? C.primary + '06' : C.primary + '12',
+          borderColor: isDark ? C.primary + '15' : C.primary + '30',
         }]}>
           <View style={[styles.noticeWatermark, { opacity: isDark ? 0.05 : 0.08 }]}>
             <Ionicons name="shield-checkmark" size={120} color={C.primary} />
           </View>
           <View style={[styles.noticeIconBox, {
-            backgroundColor: isDark ? C.card : '#FFFFFF',
-            borderColor: isDark ? C.primary + '20' : '#C7D2FE',
+            backgroundColor: C.card,
+            borderColor: isDark ? C.primary + '20' : C.primary + '30',
           }]}>
             <Ionicons name="lock-closed" size={24} color={C.primary} />
           </View>
           <View style={{ flex: 1, zIndex: 1 }}>
-            <Text style={[styles.noticeTitle, { color: isDark ? C.foreground : '#0F172A' }]}>
+            <Text style={[styles.noticeTitle, { color: C.foreground }]}>
               End-to-End Local Encryption
             </Text>
             <Text style={[styles.noticeDesc, { color: isDark ? C.mutedForeground : '#475569' }]}>
-              Your API keys are secured using AES-256 and stored exclusively on your device.
+              Your API keys are stored locally on this device (plain text, not encrypted). Don't share backup files, and revoke keys if a device is lost.
               Axam never transmits these credentials to our servers.
             </Text>
           </View>
@@ -797,7 +802,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
   },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
-  backBtn: { padding: Spacing.xs },
+  backBtn: { width: HIT_SIZE, height: HIT_SIZE, alignItems: 'center', justifyContent: 'center' },
   headerTitle: { fontSize: 16, fontWeight: 'bold' },
   headerSub: { fontSize: 10, letterSpacing: 0.5, marginTop: 1 },
   content: { flex: 1 },
@@ -885,7 +890,7 @@ const styles = StyleSheet.create({
   testAllSmBtn: { paddingHorizontal: Spacing.md, paddingVertical: Spacing.xs, borderRadius: Spacing.xs, borderWidth: 1 },
   testAllSmText: { fontSize: 11, fontWeight: '500' },
   modelItem: { flexDirection: 'row', alignItems: 'center', padding: Spacing.md, borderRadius: Spacing.sm, borderWidth: 1, borderColor: 'transparent', gap: Spacing.md, flexWrap: 'wrap' },
-  radio: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, borderColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center' },
+  radio: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
   radioInner: { width: 10, height: 10, borderRadius: 5 },
   modelName: { fontSize: 13, fontWeight: '500' },
   modelId: { fontSize: 10, marginTop: 2, fontFamily: 'monospace' },

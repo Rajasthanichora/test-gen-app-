@@ -1,13 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet, ScrollView, TextInput, Modal, Alert, Image, Platform
 } from 'react-native';
 import { Group, Section } from '../lib/types';
 import { Ionicons } from '@expo/vector-icons';
-import { useTheme, FontSize, Spacing, BorderRadius } from '../lib/theme';
+import { useTheme, FontSize, Spacing, BorderRadius, HIT_SIZE } from '../lib/theme';
+import { confirmAction } from '../lib/confirm';
 import { useRouter } from 'expo-router';
-import { Subject, getAllSubjects, registerSubject, unregisterSubject } from '../lib/subject-store';
-import { dropSubjectMCQTable } from '../lib/subject-db';
 
 interface SectionSidebarProps {
   groups: Group[];
@@ -23,6 +22,9 @@ interface SectionSidebarProps {
   isOpen: boolean;
   onClose: () => void;
 }
+
+// Shared hit slop for compact icon-only buttons (targets < 44px)
+const HIT = { top: 10, bottom: 10, left: 10, right: 10 };
 
 export default function SectionSidebar({
   groups, sections, activeSectionId, onSelectSection,
@@ -41,9 +43,6 @@ export default function SectionSidebar({
   const [editGroupName, setEditGroupName] = useState('');
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
   const [editSectionName, setEditSectionName] = useState('');
-  const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [creatingSubject, setCreatingSubject] = useState(false);
-  const [newSubjectName, setNewSubjectName] = useState('');
 
   const toggleGroup = (id: string) => {
     setExpandedGroups(prev => ({ ...prev, [id]: !prev[id] }));
@@ -65,41 +64,45 @@ export default function SectionSidebar({
     }
   };
 
-  // ── Subject management ──
-  useEffect(() => {
-    if (isOpen) loadSubjects();
-  }, [isOpen]);
-
-  const loadSubjects = async () => {
-    const all = await getAllSubjects();
-    setSubjects(all);
-  };
-
-  const handleCreateSubject = async () => {
-    const name = newSubjectName.trim();
-    if (!name) return;
-    await registerSubject(name);
-    setNewSubjectName('');
-    setCreatingSubject(false);
-    await loadSubjects();
-  };
-
-  const handleDeleteSubject = (subject: Subject) => {
-    Alert.alert(
-      `Delete "${subject.name}"?`,
-      'This will remove the subject and all its stored questions.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete', style: 'destructive', onPress: async () => {
-            await dropSubjectMCQTable(subject.id);
-            await unregisterSubject(subject.id);
-            await loadSubjects();
-          },
-        },
-      ],
-    );
-  };
+  const renderSectionRow = (section: Section) => (
+    <View key={section.id}>
+      {editingSectionId === section.id ? (
+        <View style={styles.editRow}>
+          <TextInput
+            style={[styles.editInput, { marginLeft: Spacing.xxl, backgroundColor: C.muted, color: C.foreground }]}
+            value={editSectionName}
+            onChangeText={setEditSectionName}
+            autoFocus
+            onSubmitEditing={() => {
+              if (editSectionName.trim()) { onRenameSection(section.id, editSectionName.trim()); setEditingSectionId(null); }
+            }}
+          />
+          <TouchableOpacity onPress={() => setEditingSectionId(null)} hitSlop={HIT}>
+            <Text style={{ fontSize: 16, color: C.mutedForeground, padding: 4 }}>✕</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <TouchableOpacity
+          style={[styles.sectionItem, activeSectionId === section.id && { backgroundColor: C.primary + '15', borderColor: C.primary + '25' } as any]}
+          onPress={() => { onSelectSection(section.id); }}
+        >
+          <Ionicons name="document-text-outline" size={14} color={activeSectionId === section.id ? C.primary : C.mutedForeground} />
+          <Text style={[styles.sectionName, { color: activeSectionId === section.id ? C.primary : C.foreground },
+            activeSectionId === section.id && { fontWeight: '600' }]} numberOfLines={1}>
+            {section.name}
+          </Text>
+          <TouchableOpacity onPress={() => { setEditingSectionId(section.id); setEditSectionName(section.name); }} hitSlop={HIT}>
+            <Ionicons name="pencil-outline" size={12} color={C.mutedForeground} style={{padding: 4}} />
+          </TouchableOpacity>
+          <TouchableOpacity hitSlop={HIT} onPress={() => {
+            confirmAction('Delete Section?', `Delete "${section.name}"?`, () => onDeleteSection(section.id), 'Delete');
+          }}>
+            <Ionicons name="trash-outline" size={12} color={C.mutedForeground} style={{padding: 4}} />
+          </TouchableOpacity>
+        </TouchableOpacity>
+      )}
+    </View>
+  );
 
   if (!isOpen) return null;
 
@@ -133,10 +136,10 @@ export default function SectionSidebar({
                   autoFocus
                   onSubmitEditing={handleCreateGroup}
                 />
-                <TouchableOpacity onPress={handleCreateGroup}>
+                <TouchableOpacity onPress={handleCreateGroup} hitSlop={HIT}>
                   <Ionicons name="checkmark" size={18} color={C.primary} style={{padding: 4}} />
                 </TouchableOpacity>
-                <TouchableOpacity onPress={() => { setCreatingGroup(false); setNewGroupName(''); }}>
+                <TouchableOpacity hitSlop={HIT} onPress={() => { setCreatingGroup(false); setNewGroupName(''); }}>
                   <Ionicons name="close" size={16} color={C.mutedForeground} style={{padding: 4}} />
                 </TouchableOpacity>
               </View>
@@ -145,37 +148,6 @@ export default function SectionSidebar({
                 onPress={() => { setCreatingGroup(true); }}>
                 <Ionicons name="add" size={16} color={C.primary} />
                 <Text style={[styles.addGroupText, { color: C.primary }]}>  Add New Group</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-
-          {/* Add New Subject */}
-          <View style={{ paddingHorizontal: Spacing.md, paddingBottom: Spacing.sm }}>
-            {creatingSubject ? (
-              <View style={styles.editRow}>
-                <TextInput
-                  style={[styles.editInput, { backgroundColor: C.muted, color: C.foreground }]}
-                  value={newSubjectName}
-                  onChangeText={setNewSubjectName}
-                  placeholder="Subject name..."
-                  placeholderTextColor={C.mutedForeground}
-                  autoFocus
-                  onSubmitEditing={handleCreateSubject}
-                />
-                <TouchableOpacity onPress={handleCreateSubject}>
-                  <Ionicons name="checkmark" size={18} color="#8B5CF6" style={{padding: 4}} />
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => { setCreatingSubject(false); setNewSubjectName(''); }}>
-                  <Ionicons name="close" size={16} color={C.mutedForeground} style={{padding: 4}} />
-                </TouchableOpacity>
-              </View>
-            ) : (
-              <TouchableOpacity
-                style={[styles.addGroupBtn, { backgroundColor: '#8B5CF610', borderColor: '#8B5CF630' }]}
-                onPress={() => setCreatingSubject(true)}
-              >
-                <Ionicons name="add" size={16} color="#8B5CF6" />
-                <Text style={[styles.addGroupText, { color: '#8B5CF6' }]}>  Add New Subject</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -206,7 +178,7 @@ export default function SectionSidebar({
                             if (editGroupName.trim()) { onRenameGroup(group.id, editGroupName.trim()); setEditingGroupId(null); }
                           }}
                         />
-                        <TouchableOpacity onPress={() => setEditingGroupId(null)}>
+                        <TouchableOpacity onPress={() => setEditingGroupId(null)} hitSlop={HIT}>
                           <Ionicons name="close" size={14} color={C.mutedForeground} style={{padding: 4}} />
                         </TouchableOpacity>
                       </View>
@@ -215,14 +187,11 @@ export default function SectionSidebar({
                         <Ionicons name="folder-outline" size={16} color={C.foreground} />
                         <Text style={[styles.groupName, { color: C.foreground }]}>{group.name}</Text>
                         <Text style={[styles.count, { color: C.mutedForeground }]}>{groupSections.length}</Text>
-                        <TouchableOpacity onPress={() => { setEditingGroupId(group.id); setEditGroupName(group.name); }}>
+                        <TouchableOpacity onPress={() => { setEditingGroupId(group.id); setEditGroupName(group.name); }} hitSlop={HIT}>
                           <Ionicons name="pencil-outline" size={14} color={C.mutedForeground} style={{padding: 4}} />
                         </TouchableOpacity>
-                        <TouchableOpacity onPress={() => {
-                          Alert.alert('Delete Group?', `This will permanently delete "${group.name}" and ALL sections, documents, and test history.`, [
-                            { text: 'Cancel', style: 'cancel' },
-                            { text: 'Delete', style: 'destructive', onPress: () => onDeleteGroup(group.id) },
-                          ]);
+                        <TouchableOpacity hitSlop={HIT} onPress={() => {
+                          confirmAction('Delete Group?', `This will permanently delete "${group.name}" and ALL sections, documents, and test history.`, () => onDeleteGroup(group.id), 'Delete');
                         }}>
                           <Ionicons name="trash-outline" size={14} color={C.mutedForeground} style={{padding: 4}} />
                         </TouchableOpacity>
@@ -232,48 +201,7 @@ export default function SectionSidebar({
 
                   {isExpanded && (
                     <View style={[styles.sectionsContainer, { borderLeftColor: C.border }]}>
-                      {groupSections.map(section => (
-                        <View key={section.id}>
-                          {editingSectionId === section.id ? (
-                            <View style={styles.editRow}>
-                              <TextInput
-                                style={[styles.editInput, { marginLeft: Spacing.xxl, backgroundColor: C.muted, color: C.foreground }]}
-                                value={editSectionName}
-                                onChangeText={setEditSectionName}
-                                autoFocus
-                                onSubmitEditing={() => {
-                                  if (editSectionName.trim()) { onRenameSection(section.id, editSectionName.trim()); setEditingSectionId(null); }
-                                }}
-                              />
-                              <TouchableOpacity onPress={() => setEditingSectionId(null)}>
-                                <Text style={{ fontSize: 16, color: C.mutedForeground, padding: 4 }}>✕</Text>
-                              </TouchableOpacity>
-                            </View>
-                          ) : (
-                            <TouchableOpacity
-                              style={[styles.sectionItem, activeSectionId === section.id && { backgroundColor: C.primary + '15', borderColor: C.primary + '25' } as any]}
-                              onPress={() => { onSelectSection(section.id); }}
-                            >
-                              <Ionicons name="document-text-outline" size={14} color={activeSectionId === section.id ? C.primary : C.mutedForeground} />
-                              <Text style={[styles.sectionName, { color: activeSectionId === section.id ? C.primary : C.foreground },
-                                activeSectionId === section.id && { fontWeight: '600' }]} numberOfLines={1}>
-                                {section.name}
-                              </Text>
-                              <TouchableOpacity onPress={() => { setEditingSectionId(section.id); setEditSectionName(section.name); }}>
-                                <Ionicons name="pencil-outline" size={12} color={C.mutedForeground} style={{padding: 4}} />
-                              </TouchableOpacity>
-                              <TouchableOpacity onPress={() => {
-                                Alert.alert('Delete Section?', `Delete "${section.name}"?`, [
-                                  { text: 'Cancel', style: 'cancel' },
-                                  { text: 'Delete', style: 'destructive', onPress: () => onDeleteSection(section.id) },
-                                ]);
-                              }}>
-                                <Ionicons name="trash-outline" size={12} color={C.mutedForeground} style={{padding: 4}} />
-                              </TouchableOpacity>
-                            </TouchableOpacity>
-                          )}
-                        </View>
-                      ))}
+                      {groupSections.map(section => renderSectionRow(section))}
 
                       {creatingSectionIn === group.id ? (
                         <View style={[styles.editRow, { marginLeft: Spacing.xxl }]}>
@@ -286,10 +214,10 @@ export default function SectionSidebar({
                             autoFocus
                             onSubmitEditing={() => handleCreateSection(group.id)}
                           />
-                          <TouchableOpacity onPress={() => handleCreateSection(group.id)}>
+                          <TouchableOpacity onPress={() => handleCreateSection(group.id)} hitSlop={HIT}>
                             <Ionicons name="checkmark" size={18} color={C.primary} style={{padding: 4}} />
                           </TouchableOpacity>
-                          <TouchableOpacity onPress={() => { setCreatingSectionIn(null); setNewSectionName(''); }}>
+                          <TouchableOpacity hitSlop={HIT} onPress={() => { setCreatingSectionIn(null); setNewSectionName(''); }}>
                             <Ionicons name="close" size={14} color={C.mutedForeground} style={{padding: 4}} />
                           </TouchableOpacity>
                         </View>
@@ -303,71 +231,32 @@ export default function SectionSidebar({
                 </View>
               );
             })}
+
+            {/* Sections without a group */}
+            {(() => {
+              const ungrouped = sections.filter(sec => !groups.some(g => g.id === sec.groupId));
+              if (ungrouped.length === 0) return null;
+              return (
+                <View>
+                  <Text style={[styles.navSection, { color: C.mutedForeground, marginTop: Spacing.sm }]}>Sections</Text>
+                  {ungrouped.map(sec => renderSectionRow(sec))}
+                </View>
+              );
+            })()}
           </ScrollView>
 
-          {/* User Profile */}
+          {/* Footer — settings only (no fabricated user) */}
           <View style={[styles.footer, { borderTopColor: C.border }]}>
-            {/* Dynamic subject buttons */}
-            {subjects.map(sub => (
-              <View key={sub.id} style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.xs }}>
-                <TouchableOpacity
-                  style={[styles.aiNavBtn, {
-                    flex: 1,
-                    backgroundColor: sub.color + '15',
-                    borderColor: sub.color + '40',
-                    borderWidth: 1.5,
-                    boxShadow: `0 2px 8px ${sub.color}33`,
-                  }]}
-                  onPress={() => { onClose(); router.push({ pathname: '/subject', params: { subjectId: sub.id, subjectName: sub.name } }); }}
-                >
-                  <View style={{ width: 28, height: 28, borderRadius: 8, backgroundColor: sub.color, alignItems: 'center', justifyContent: 'center' }}>
-                    <Ionicons name="book" size={16} color="#FFFFFF" />
-                  </View>
-                  <Text style={[styles.aiNavText, { color: sub.color, fontWeight: '700', fontSize: 13 }]} numberOfLines={1}>  {sub.name}</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => handleDeleteSubject(sub)}
-                  style={{ width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F43F5E15' }}
-                >
-                  <Ionicons name="close" size={12} color="#F43F5E" />
-                </TouchableOpacity>
-              </View>
-            ))}
-
-            {/* Electrician (always last/default) */}
-            <TouchableOpacity
-              style={[styles.aiNavBtn, {
-                backgroundColor: '#F59E0B' + '15',
-                borderColor: '#F59E0B' + '40',
-                borderWidth: 1.5,
-                boxShadow: '0 2px 8px rgba(245,158,11,0.2)',
-              }]}
-              onPress={() => { onClose(); router.push('/electrician'); }}
-            >
-              <View style={{ width: 28, height: 28, borderRadius: 8, backgroundColor: '#F59E0B', alignItems: 'center', justifyContent: 'center' }}>
-                <Ionicons name="flash" size={16} color="#FFFFFF" />
-              </View>
-              <Text style={[styles.aiNavText, { color: '#F59E0B', fontWeight: '700', fontSize: 13 }]}>  Electrician</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.aiNavBtn, { backgroundColor: C.primary + '12', borderColor: C.primary + '25' }]}
-              onPress={() => { onClose(); router.push('/ai-chat'); }}
-            >
-              <Ionicons name="sparkles" size={16} color={C.primary} />
-              <Text style={[styles.aiNavText, { color: C.primary }]}>  AI Chat</Text>
-            </TouchableOpacity>
             <TouchableOpacity
               style={[styles.profileCard, { backgroundColor: C.muted + '30', borderColor: C.border + '50' }]}
               onPress={() => { onClose(); router.push('/settings'); }}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             >
               <View style={[styles.avatar, { borderColor: C.border }]}>
-                <Ionicons name="person" size={20} color={C.mutedForeground} />
+                <Ionicons name="settings-outline" size={18} color={C.mutedForeground} />
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.profileName, { color: C.foreground }]}>Alex Rivera</Text>
-                <Text style={[styles.profilePlan, { color: C.mutedForeground }]}>Pro Plan</Text>
-              </View>
-              <Ionicons name="settings-outline" size={18} color={C.mutedForeground} />
+              <Text style={[styles.profileName, { color: C.foreground, flex: 1 }]}>Settings</Text>
+              <Ionicons name="chevron-forward" size={16} color={C.mutedForeground} />
             </TouchableOpacity>
           </View>
         </View>
@@ -382,7 +271,7 @@ export default function SectionSidebar({
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: Spacing.md, borderBottomWidth: 1 },
   logo: { width: 36, height: 36, borderRadius: BorderRadius.md, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: FontSize.lg, fontWeight: 'bold' },
-  closeBtn: { padding: Spacing.xs },
+  closeBtn: { width: HIT_SIZE, height: HIT_SIZE, alignItems: 'center', justifyContent: 'center' },
   addGroupRow: { padding: Spacing.md },
   addGroupBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: Spacing.sm, borderRadius: BorderRadius.md, borderWidth: 1 },
   addGroupText: { fontSize: FontSize.sm, fontWeight: '500' },
@@ -411,5 +300,4 @@ export default function SectionSidebar({
   profileCard: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md, padding: Spacing.md, borderRadius: BorderRadius.lg, borderWidth: 1, flexWrap: 'wrap' },
   avatar: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   profileName: { fontSize: FontSize.sm, fontWeight: '500' },
-  profilePlan: { fontSize: FontSize.xs },
 });

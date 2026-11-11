@@ -1,5 +1,5 @@
-﻿import { AppData, Group, Section, SavedDocument, StoredQuestion, TestResult, SimilarityReport } from './types';
-import { hashQuestion, checkQuestionSimilarity, generateUniqueId } from './utils';
+import { AppData, Group, Section, SavedDocument, StoredQuestion, TestResult, SimilarityReport } from './types';
+import { hashQuestion, checkQuestionSimilarity, generateUniqueId, pct } from './utils';
 import { AppStorage } from './storage';
 
 let cachedAppData: AppData | null = null;
@@ -55,6 +55,12 @@ export function getAppData(): AppData {
   return getDefaultAppData();
 }
 
+// Every MUTATOR must call this first: getAppData() returns throwaway defaults when
+// the cache is cold, and saving those would wipe the real examforge_app_data.
+async function ensureInitialized(): Promise<void> {
+  if (!cachedAppData) await initializeData();
+}
+
 async function saveToLocal(data: AppData) {
   const { apiKey, geminiApiKey, aiProvider, ...rest } = data;
   await AppStorage.setAppData(rest);
@@ -64,6 +70,7 @@ async function saveToLocal(data: AppData) {
 }
 
 export async function saveAppData(partial: Partial<AppData>): Promise<void> {
+  await ensureInitialized();
   const current = getAppData();
   cachedAppData = { ...current, ...partial };
   await saveToLocal(cachedAppData!);
@@ -71,6 +78,7 @@ export async function saveAppData(partial: Partial<AppData>): Promise<void> {
 
 // Section management
 export async function createSection(name: string, groupId?: string): Promise<Section> {
+  await ensureInitialized();
   const section: Section = {
     id: generateUniqueId('section'),
     name,
@@ -97,6 +105,7 @@ export function getAllSections(): Section[] {
 }
 
 export async function updateSection(sectionId: string, updates: Partial<Section>): Promise<void> {
+  await ensureInitialized();
   const data = getAppData();
   const index = data.sections.findIndex(s => s.id === sectionId);
   if (index === -1) return;
@@ -110,6 +119,7 @@ export async function renameSection(sectionId: string, newName: string): Promise
 }
 
 export async function deleteSection(sectionId: string): Promise<void> {
+  await ensureInitialized();
   const data = getAppData();
   data.sections = data.sections.filter(s => s.id !== sectionId);
   if (data.activeSectionId === sectionId) {
@@ -125,6 +135,7 @@ export async function setActiveSection(sectionId: string): Promise<void> {
 
 // Document management
 export async function addDocumentToSection(sectionId: string, doc: Omit<SavedDocument, 'id' | 'uploadedAt'>): Promise<SavedDocument> {
+  await ensureInitialized();
   const section = getSection(sectionId);
   if (!section) throw new Error('Section not found');
 
@@ -146,6 +157,7 @@ export async function addDocumentToSection(sectionId: string, doc: Omit<SavedDoc
 }
 
 export async function removeDocumentFromSection(sectionId: string, docId: string): Promise<void> {
+  await ensureInitialized();
   const section = getSection(sectionId);
   if (!section) return;
   section.savedDocuments = section.savedDocuments.filter(d => d.id !== docId);
@@ -164,6 +176,7 @@ export async function updateSectionNotes(sectionId: string, notes: string): Prom
 
 // Test result management
 export async function saveTestResultToSection(sectionId: string, result: TestResult): Promise<void> {
+  await ensureInitialized();
   const section = getSection(sectionId);
   if (!section) return;
 
@@ -195,6 +208,7 @@ export async function saveTestResultToSection(sectionId: string, result: TestRes
 }
 
 export async function updateTestResultInSection(sectionId: string, testId: string, updatedResult: TestResult): Promise<void> {
+  await ensureInitialized();
   const section = getSection(sectionId);
   if (!section) return;
   const testIndex = section.testResults.findIndex(t => t.id === testId);
@@ -211,6 +225,7 @@ export async function updateTestResultInSection(sectionId: string, testId: strin
 }
 
 export async function renameTestResult(sectionId: string, testId: string, newName: string): Promise<void> {
+  await ensureInitialized();
   const section = getSection(sectionId);
   if (!section) return;
   const test = section.testResults.find(t => t.id === testId);
@@ -227,6 +242,7 @@ export async function renameTestResult(sectionId: string, testId: string, newNam
 }
 
 export async function deleteTestResult(sectionId: string, testId: string): Promise<void> {
+  await ensureInitialized();
   const section = getSection(sectionId);
   const testToDelete = section?.testResults.find(t => t.id === testId);
   if (!section || !testToDelete) return;
@@ -288,7 +304,7 @@ export function getSectionStats(sectionId: string) {
   }
   const totalTests = section.testResults.length;
   const averageScore = totalTests > 0
-    ? Math.round(section.testResults.reduce((sum, r) => sum + (r.score / r.totalQuestions) * 100, 0) / totalTests)
+    ? Math.round(section.testResults.reduce((sum, r) => sum + pct(r.score, r.totalQuestions), 0) / totalTests)
     : 0;
   return {
     totalTests,
@@ -299,6 +315,7 @@ export function getSectionStats(sectionId: string) {
 }
 
 export async function clearSectionData(sectionId: string): Promise<void> {
+  await ensureInitialized();
   const section = getSection(sectionId);
   if (!section) return;
   const data = getAppData();
@@ -316,6 +333,7 @@ export function getAllGroups(): Group[] {
 }
 
 export async function createGroup(name: string): Promise<Group> {
+  await ensureInitialized();
   const group: Group = { id: generateUniqueId('group'), name, createdAt: new Date().toISOString() };
   const data = getAppData();
   data.groups.push(group);
@@ -325,6 +343,7 @@ export async function createGroup(name: string): Promise<Group> {
 }
 
 export async function renameGroup(groupId: string, newName: string): Promise<void> {
+  await ensureInitialized();
   const data = getAppData();
   const group = data.groups.find(g => g.id === groupId);
   if (!group) return;
@@ -334,6 +353,7 @@ export async function renameGroup(groupId: string, newName: string): Promise<voi
 }
 
 export async function deleteGroup(groupId: string): Promise<void> {
+  await ensureInitialized();
   const data = getAppData();
   data.groups = data.groups.filter(g => g.id !== groupId);
   const deletedSectionIds = data.sections.filter(s => s.groupId === groupId).map(s => s.id);

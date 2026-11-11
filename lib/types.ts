@@ -1,4 +1,6 @@
-﻿export type Difficulty = 'easy' | 'medium' | 'hard';
+import type { FlagColor } from './utils';
+
+export type Difficulty = 'easy' | 'medium' | 'hard';
 export type Language = 'english' | 'hindi' | 'hinglish';
 
 export interface Question {
@@ -9,6 +11,18 @@ export interface Question {
   explanation?: string;
   difficulty: Difficulty;
   topic?: string;
+  /** n8n flag column. Missing on old questions → treated as 'gray'. */
+  flag?: FlagColor;
+  /**
+   * English mirror of `options` — SAME indexes as the Hindi array (a_hi[i] ↔ a_en[i],
+   * blank string = missing translation). ShuffleScreen permutes it together with
+   * `options`, so the EN toggle can never desync from the graded index.
+   * Ceiling: when n8n's `answer` and `answer_en` letters disagree, glow follows the
+   * displayed language but final score still compares `correctAnswer` (Hindi) — fix by
+   * storing per-language score if banks start shipping divergent answers.
+   */
+  optionsEn?: string[];
+  correctAnswerEn?: number;
 }
 
 export interface TestConfig {

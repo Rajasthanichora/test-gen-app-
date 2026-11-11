@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -16,7 +16,8 @@ import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Sharing from 'expo-sharing';
 import { Paths, File } from 'expo-file-system';
-import { useTheme, FontSize, Spacing, BorderRadius } from '../lib/theme';
+import { useTheme, FontSize, Spacing, BorderRadius, HIT_SIZE } from '../lib/theme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   getStorageBreakdown,
   collectAllBackupData,
@@ -30,6 +31,7 @@ import {
   StorageBreakdown,
 } from '../lib/backup';
 import { getItem } from '../lib/storage';
+import { confirmAction } from '../lib/confirm';
 import { persistLog } from '../lib/logs';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -44,7 +46,10 @@ interface ExpandedState {
   loading: boolean;
 }
 
-function formatStoredContent(raw: string): { lines: { indent: number; text: string; color: string }[] } {
+// `base` = theme-aware default text colour (call site passes C.mutedForeground).
+// ponytail: JSON syntax palette (#93C5FD/#FBBF24/#34D399/#F472B6) stays fixed —
+// readable on both light/dark code backgrounds; upgrade path = map onto tokens.
+function formatStoredContent(raw: string, base: string): { lines: { indent: number; text: string; color: string }[] } {
   const lines: { indent: number; text: string; color: string }[] = [];
   try {
     const parsed = JSON.parse(raw);
@@ -54,7 +59,7 @@ function formatStoredContent(raw: string): { lines: { indent: number; text: stri
       const indent = line.search(/\S/);
       if (indent < 0) continue;
       const trimmed = line.trimEnd();
-      let color = '#E2E8F0';
+      let color = base;
       const ts = line.trimStart();
       if (ts.startsWith('{') || ts.startsWith('"') || /^[}\]]/.test(ts)) {
         color = '#93C5FD';
@@ -71,7 +76,7 @@ function formatStoredContent(raw: string): { lines: { indent: number; text: stri
     const textLines = raw.split('\n');
     for (const line of textLines) {
       const trimmed = line.trimEnd();
-      let color = '#E2E8F0';
+      let color = base;
       if (/^[A-Z_]+:/.test(trimmed)) color = '#FBBF24';
       else if (/^https?:\/\//.test(trimmed)) color = '#93C5FD';
       lines.push({ indent: 0, text: trimmed, color });
@@ -84,6 +89,7 @@ export default function DataManagementScreen() {
   const router = useRouter();
   const { isDark, colors } = useTheme();
   const C = colors;
+  const insets = useSafeAreaInsets();
 
   const [activeTab, setActiveTab] = useState<TabType>('storage');
   const [breakdown, setBreakdown] = useState<StorageBreakdown | null>(null);
@@ -92,14 +98,6 @@ export default function DataManagementScreen() {
   const [restoring, setRestoring] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ text: string; color: string; icon: string } | null>(null);
   const [expanded, setExpanded] = useState<ExpandedState>({ key: '', content: null, loading: false });
-
-  const catColor = (cat: string): string => {
-    const map: Record<string, string> = {
-      app_data: '#4F46E5', api_keys: '#F43F5E', ai_settings: '#10B981',
-      conversations: '#F59E0B', logs: '#64748B', theme: '#8B5CF6', other: '#6B7280',
-    };
-    return map[cat] || C.primary;
-  };
 
   const loadBreakdown = useCallback(async () => {
     setLoading(true);
@@ -125,8 +123,15 @@ export default function DataManagementScreen() {
     setExpanded({ key: item.key, content: null, loading: true });
     try {
       const raw = await getItem(item.key);
+      // Item 14: never render raw API keys
+      let content = raw ?? '(empty)';
+      if (item.category === 'api_keys' && raw) {
+        content = raw.length > 8
+          ? `${raw.slice(0, 4)}…${raw.slice(-4)} (masked for safety)`
+          : '•••• (masked for safety)';
+      }
       LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      setExpanded({ key: item.key, content: raw ?? '(empty)', loading: false });
+      setExpanded({ key: item.key, content, loading: false });
     } catch {
       LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       setExpanded({ key: item.key, content: '(error reading data)', loading: false });
@@ -149,13 +154,13 @@ export default function DataManagementScreen() {
         return;
       }
       await Sharing.shareAsync(file.uri, { mimeType: 'application/json', dialogTitle: 'Share Axam Backup' });
-      persistLog('data-management', 'Backup shared: ' + filename, '#10B981');
-      setStatusMsg({ text: 'Backup shared successfully!', color: '#10B981', icon: 'checkmark-circle' });
+      persistLog('data-management', 'Backup shared: ' + filename, C.success);
+      setStatusMsg({ text: 'Backup shared successfully!', color: C.success, icon: 'checkmark-circle' });
     } catch (e: any) {
       if (e?.message !== 'User did not share') {
         console.error('Share backup error:', e);
         Alert.alert('Backup Failed', 'Could not create or share the backup file.');
-        persistLog('data-management', 'Backup share failed', '#F43F5E');
+        persistLog('data-management', 'Backup share failed', C.destructive);
       }
     } finally { setBackingUp(false); }
   };
@@ -169,12 +174,12 @@ export default function DataManagementScreen() {
       const filename = generateBackupFilename();
       const file = new File(Paths.document, filename);
       await file.write(jsonStr);
-      persistLog('data-management', 'Backup saved: ' + filename, '#10B981');
-      setStatusMsg({ text: 'Backup saved to Documents/' + filename, color: '#10B981', icon: 'checkmark-circle' });
+      persistLog('data-management', 'Backup saved: ' + filename, C.success);
+      setStatusMsg({ text: 'Backup saved to Documents/' + filename, color: C.success, icon: 'checkmark-circle' });
     } catch (e) {
       console.error('Save backup error:', e);
       Alert.alert('Save Failed', 'Could not save the backup file.');
-      persistLog('data-management', 'Backup save failed', '#F43F5E');
+      persistLog('data-management', 'Backup save failed', C.destructive);
     } finally { setBackingUp(false); }
   };
 
@@ -182,39 +187,37 @@ export default function DataManagementScreen() {
     try {
       const result = await DocumentPicker.getDocumentAsync({ type: 'application/json', copyToCacheDirectory: true });
       if (result.canceled || !result.assets || result.assets.length === 0) return;
-      setRestoring(true);
       setStatusMsg(null);
       const asset = result.assets[0];
       const file = new File(asset.uri);
       const content = await file.text();
       const backup = parseBackup(content);
-      Alert.alert(
+      confirmAction(
         'Confirm Restore',
-        'This will replace ALL current app data with the data from the backup file.\n\nBackup created: ' + new Date(backup.createdAt).toLocaleString() + '\n\nAre you sure you want to continue?',
-        [
-          { text: 'Cancel', style: 'cancel', onPress: () => setRestoring(false) },
-          {
-            text: 'Restore', style: 'destructive',
-            onPress: async () => {
-              try {
-                const { restored, failed } = await restoreFromBackup(backup);
-                setExpanded({ key: '', content: null, loading: false });
-                await loadBreakdown();
-                if (failed === 0) {
-                  setStatusMsg({ text: 'Restore complete! ' + restored + ' items restored.', color: '#10B981', icon: 'checkmark-circle' });
-                  persistLog('data-management', 'Backup restored: ' + restored + ' items', '#10B981');
-                } else {
-                  setStatusMsg({ text: 'Restore finished with ' + failed + ' failed items. ' + restored + ' restored.', color: '#F59E0B', icon: 'warning' });
-                  persistLog('data-management', 'Backup restore: ' + restored + ' OK, ' + failed + ' failed', '#F59E0B');
-                }
-              } catch (e) {
-                console.error('Restore execution error:', e);
-                Alert.alert('Restore Failed', 'Could not complete the restore process.');
-                persistLog('data-management', 'Backup restore failed', '#F43F5E');
-              } finally { setRestoring(false); }
-            },
-          },
-        ]
+        'This will merge the backup into your current app data (backed-up keys replace matching ones; question banks are replaced).\n\nBackup created: ' + new Date(backup.createdAt).toLocaleString() + '\n\nContinue?',
+        async () => {
+          setRestoring(true);
+          try {
+            const { restored, failed, skipped } = await restoreFromBackup(backup);
+            setExpanded({ key: '', content: null, loading: false });
+            await loadBreakdown();
+            if (failed === 0 && skipped === 0) {
+              setStatusMsg({ text: 'Restore complete! ' + restored + ' items restored.', color: C.success, icon: 'checkmark-circle' });
+              persistLog('data-management', 'Backup restored: ' + restored + ' items', C.success);
+            } else {
+              const parts = [restored + ' restored'];
+              if (failed > 0) parts.push(failed + ' failed');
+              if (skipped > 0) parts.push(skipped + ' unknown skipped');
+              setStatusMsg({ text: 'Restore finished — ' + parts.join(', ') + '.', color: C.warning, icon: 'warning' });
+              persistLog('data-management', 'Backup restore: ' + parts.join(', '), C.warning);
+            }
+          } catch (e) {
+            console.error('Restore execution error:', e);
+            Alert.alert('Restore Failed', 'Could not complete the restore process.');
+            persistLog('data-management', 'Backup restore failed', C.destructive);
+          } finally { setRestoring(false); }
+        },
+        'Restore'
       );
     } catch (e: any) {
       if (e?.message?.includes('Invalid backup')) Alert.alert('Invalid File', e.message);
@@ -224,7 +227,7 @@ export default function DataManagementScreen() {
   };
 
   const renderFormattedContent = (raw: string) => {
-    const { lines } = formatStoredContent(raw);
+    const { lines } = formatStoredContent(raw, C.mutedForeground);
     return lines.map((line, idx) => (
       <Text key={idx} style={{ marginLeft: line.indent * 12 }}>
         <Text style={{ color: line.color, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', fontSize: 11 }}>
@@ -289,7 +292,10 @@ export default function DataManagementScreen() {
                       <View style={styles.detailHeader}>
                         <View style={[styles.detailDot, { backgroundColor: cat.color }]} />
                         <Text style={[styles.detailHeaderText, { color: cat.color }]}>Stored Content</Text>
-                        <TouchableOpacity onPress={() => { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); setExpanded({ key: '', content: null, loading: false }); }}>
+                        <TouchableOpacity
+                          onPress={() => { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); setExpanded({ key: '', content: null, loading: false }); }}
+                          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                        >
                           <Ionicons name="close-circle" size={18} color={C.mutedForeground} />
                         </TouchableOpacity>
                       </View>
@@ -337,39 +343,39 @@ export default function DataManagementScreen() {
           <View style={[styles.statusCard, { backgroundColor: statusMsg.color + '15', borderColor: statusMsg.color + '30' }]}>
             <Ionicons name={statusMsg.icon as any} size={20} color={statusMsg.color} />
             <Text style={[styles.statusText, { color: statusMsg.color }]}>{statusMsg.text}</Text>
-            <TouchableOpacity onPress={() => setStatusMsg(null)}><Ionicons name="close" size={18} color={statusMsg.color} /></TouchableOpacity>
+            <TouchableOpacity onPress={() => setStatusMsg(null)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}><Ionicons name="close" size={18} color={statusMsg.color} /></TouchableOpacity>
           </View>
         )}
         <View style={[styles.sectionCard, { backgroundColor: C.card, borderColor: C.border }]}>
           <View style={[styles.sectionCardHeader, { borderBottomColor: C.border }]}>
-            <View style={[styles.iconBoxSm, { backgroundColor: '#10B981' + '15' }]}>
-              <Ionicons name="cloud-upload-outline" size={18} color="#10B981" />
+            <View style={[styles.iconBoxSm, { backgroundColor: C.success + '15' }]}>
+              <Ionicons name="cloud-upload-outline" size={18} color={C.success} />
             </View>
             <Text style={[styles.sectionCardTitle, { color: C.foreground }]}>Backup</Text>
           </View>
           <Text style={[styles.sectionDesc, { color: C.mutedForeground }]}>Create a backup of all your app data, settings, and preferences. You can share it or save it locally.</Text>
           <View style={styles.backupActions}>
-            <TouchableOpacity style={[styles.actionBtn, { backgroundColor: '#10B981', opacity: backingUp ? 0.6 : 1 }]} onPress={handleShareBackup} disabled={backingUp}>
-              {backingUp ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Ionicons name="share-outline" size={18} color="#FFFFFF" />}
-              <Text style={styles.actionBtnText}>Share</Text>
+            <TouchableOpacity style={[styles.actionBtn, { backgroundColor: C.success, opacity: backingUp ? 0.6 : 1 }]} onPress={handleShareBackup} disabled={backingUp}>
+              {backingUp ? <ActivityIndicator size="small" color={C.primaryForeground} /> : <Ionicons name="share-outline" size={18} color={C.primaryForeground} />}
+              <Text style={[styles.actionBtnText, { color: C.primaryForeground }]}>Share</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.actionBtn, { backgroundColor: '#4F46E5', opacity: backingUp ? 0.6 : 1 }]} onPress={handleSaveBackup} disabled={backingUp}>
-              {backingUp ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Ionicons name="download-outline" size={18} color="#FFFFFF" />}
-              <Text style={styles.actionBtnText}>Save</Text>
+            <TouchableOpacity style={[styles.actionBtn, { backgroundColor: C.primary, opacity: backingUp ? 0.6 : 1 }]} onPress={handleSaveBackup} disabled={backingUp}>
+              {backingUp ? <ActivityIndicator size="small" color={C.primaryForeground} /> : <Ionicons name="download-outline" size={18} color={C.primaryForeground} />}
+              <Text style={[styles.actionBtnText, { color: C.primaryForeground }]}>Save</Text>
             </TouchableOpacity>
           </View>
         </View>
         <View style={[styles.sectionCard, { backgroundColor: C.card, borderColor: C.border }]}>
           <View style={[styles.sectionCardHeader, { borderBottomColor: C.border }]}>
-            <View style={[styles.iconBoxSm, { backgroundColor: '#F59E0B' + '15' }]}>
-              <Ionicons name="cloud-download-outline" size={18} color="#F59E0B" />
+            <View style={[styles.iconBoxSm, { backgroundColor: C.warning + '15' }]}>
+              <Ionicons name="cloud-download-outline" size={18} color={C.warning} />
             </View>
             <Text style={[styles.sectionCardTitle, { color: C.foreground }]}>Restore</Text>
           </View>
           <Text style={[styles.sectionDesc, { color: C.mutedForeground }]}>Import a previously saved backup file to restore your data. This will replace all current data.</Text>
-          <TouchableOpacity style={[styles.restoreBtn, { backgroundColor: '#F59E0B', opacity: restoring ? 0.6 : 1 }]} onPress={handleRestoreBackup} disabled={restoring}>
-            {restoring ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Ionicons name="folder-open-outline" size={18} color="#FFFFFF" />}
-            <Text style={styles.actionBtnText}>Import Backup File</Text>
+          <TouchableOpacity style={[styles.restoreBtn, { backgroundColor: C.warning, opacity: restoring ? 0.6 : 1 }]} onPress={handleRestoreBackup} disabled={restoring}>
+            {restoring ? <ActivityIndicator size="small" color={C.primaryForeground} /> : <Ionicons name="folder-open-outline" size={18} color={C.primaryForeground} />}
+            <Text style={[styles.actionBtnText, { color: C.primaryForeground }]}>Import Backup File</Text>
           </TouchableOpacity>
         </View>
         <View style={[styles.infoCard, { backgroundColor: C.muted, borderColor: C.border }]}>
@@ -382,7 +388,7 @@ export default function DataManagementScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: C.background }]}>
-      <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border }]}>
+      <View style={[styles.header, { backgroundColor: C.card, borderBottomColor: C.border, paddingTop: insets.top + Spacing.sm }]}>
         <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
           <Ionicons name="arrow-back" size={24} color={C.foreground} />
         </TouchableOpacity>
@@ -412,11 +418,11 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   header: {
     flexDirection: 'row', alignItems: 'center',
-    paddingHorizontal: Spacing.lg, paddingTop: Platform.OS === 'ios' ? 56 : Spacing.xxxl,
+    paddingHorizontal: Spacing.lg, paddingTop: Spacing.xxxl,
     paddingBottom: Spacing.md, borderBottomWidth: 1,
   },
-  backBtn: { padding: Spacing.xs, marginRight: Spacing.sm },
-  refreshBtn: { padding: Spacing.xs, marginLeft: 'auto' },
+  backBtn: { width: HIT_SIZE, height: HIT_SIZE, alignItems: 'center', justifyContent: 'center', marginRight: Spacing.sm },
+  refreshBtn: { width: HIT_SIZE, height: HIT_SIZE, alignItems: 'center', justifyContent: 'center', marginLeft: 'auto' },
   headerTitle: { fontSize: FontSize.xl, fontWeight: '700', flex: 1 },
 
   tabBar: { flexDirection: 'row', borderBottomWidth: 1, paddingHorizontal: Spacing.lg },
@@ -473,7 +479,7 @@ const styles = StyleSheet.create({
 
   backupActions: { flexDirection: 'row', gap: Spacing.md, padding: Spacing.md, paddingTop: 0 },
   actionBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: Spacing.sm, paddingVertical: Spacing.md, borderRadius: BorderRadius.lg },
-  actionBtnText: { color: '#FFFFFF', fontSize: FontSize.md, fontWeight: '700' },
+  actionBtnText: { fontSize: FontSize.md, fontWeight: '700' },
 
   restoreBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: Spacing.sm, marginHorizontal: Spacing.md, marginBottom: Spacing.md, paddingVertical: Spacing.md, borderRadius: BorderRadius.lg },
 

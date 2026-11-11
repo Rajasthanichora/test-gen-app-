@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ScrollView, TextInput, Alert } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, ScrollView, TextInput, Alert, Share } from 'react-native';
 import { TestResult } from '../lib/types';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme, FontSize, Spacing, BorderRadius } from '../lib/theme';
+import { confirmAction } from '../lib/confirm';
+import { pct, grade } from '../lib/utils';
 
 interface Props {
   testResults: TestResult[];
@@ -24,16 +26,16 @@ export default function SectionHistory({
   const { colors: C, isDark } = useTheme();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
-  const [filter, setFilter] = useState<'all' | 'incorrect' | 'flagged'>('all');
+  const [filter, setFilter] = useState<'all' | 'incorrect'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   const totalTests = testResults.length;
   const avgScore = totalTests > 0
-    ? Math.round(testResults.reduce((s, r) => s + (r.score / r.totalQuestions) * 100, 0) / totalTests)
+    ? Math.round(testResults.reduce((s, r) => s + pct(r.score, r.totalQuestions), 0) / totalTests)
     : 0;
 
   const getScoreColor = (pct: number) => {
-    if (pct >= 80) return '#10B981';
+    if (pct >= 80) return C.success;
     if (pct >= 60) return C.primary;
     if (pct >= 40) return C.warning;
     return C.destructive;
@@ -57,14 +59,6 @@ export default function SectionHistory({
     } catch { return dateStr; }
   };
 
-  const getGradeLabel = (pct: number) => {
-    if (pct >= 90) return 'Excellent';
-    if (pct >= 80) return 'Great';
-    if (pct >= 60) return 'Good';
-    if (pct >= 40) return 'Fair';
-    return 'Needs Work';
-  };
-
   const getBadgeTier = (pct: number) => {
     if (pct >= 90) return 'Gold';
     if (pct >= 70) return 'Silver';
@@ -73,9 +67,9 @@ export default function SectionHistory({
   };
 
   const getTierColor = (pct: number) => {
-    if (pct >= 90) return '#F59E0B';
-    if (pct >= 70) return '#94A3B8';
-    if (pct >= 50) return '#CD7F32';
+    if (pct >= 90) return C.warning;
+    if (pct >= 70) return C.mutedForeground;
+    if (pct >= 50) return C.warning;
     return C.mutedForeground;
   };
 
@@ -83,18 +77,32 @@ export default function SectionHistory({
     ? testResults.filter(r => r.name.toLowerCase().includes(searchQuery.toLowerCase()))
     : testResults;
 
+  const reviewResults = filter === 'incorrect'
+    ? testResults.filter(r => r.score < r.totalQuestions)
+    : testResults;
+
+  const handleShareReport = async () => {
+    try {
+      const summary = testResults.map((r) =>
+        `${r.name} — ${r.score}/${r.totalQuestions} (${pct(r.score, r.totalQuestions)}%)`
+      ).join('\n');
+      await Share.share({
+        message: `Axam Report for "${sectionName}"\n\nTotal Tests: ${totalTests}\nAverage Score: ${avgScore}%\n\n${summary}`,
+      });
+    } catch {
+      // User cancelled share
+    }
+  };
+
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       {/* Header with Share Report + Retake - matching result & history.html */}
       <View style={styles.headerRow}>
         <View style={styles.headerTitleGroup}>
           <Text style={[styles.title, { color: C.foreground }]}>Performance Analytics</Text>
-          <Text style={[styles.subtitle, { color: C.mutedForeground }]}>
-            Session ID: #{sectionName?.slice(0, 3).toUpperCase() || 'EF'}-{Date.now().toString(36).toUpperCase().slice(0, 6)}
-          </Text>
         </View>
         <View style={styles.headerActions}>
-          <TouchableOpacity style={[styles.headerBtn, { borderColor: C.border }]}>
+          <TouchableOpacity style={[styles.headerBtn, { borderColor: C.border }]} onPress={handleShareReport}>
             <Ionicons name="share-outline" size={14} color={C.mutedForeground} />
             <Text style={[styles.headerBtnText, { color: C.mutedForeground }]}>  Share Report</Text>
           </TouchableOpacity>
@@ -129,11 +137,6 @@ export default function SectionHistory({
             </View>
           </View>
 
-          <View style={[styles.rankingBadge, { backgroundColor: '#10B981' + '12', borderColor: '#10B981' + '30' }]}>
-            <Ionicons name="trending-up" size={12} color="#10B981" />
-            <Text style={[styles.rankingText, { color: '#10B981' }]}>  Top 5% Globally</Text>
-          </View>
-
           <Text style={[styles.radialTitle, { color: C.foreground }]}>
             {avgScore >= 80 ? 'Excellent Performance!' : avgScore >= 60 ? 'Good Progress!' : 'Keep Practicing!'}
           </Text>
@@ -146,8 +149,8 @@ export default function SectionHistory({
         <View style={styles.quickStatsGrid}>
           {/* Card 1: Correct Answers */}
           <View style={[styles.quickStat, { backgroundColor: C.card, borderColor: C.border }]}>
-            <View style={[styles.quickStatIconWrap, { backgroundColor: '#10B981' + '12' }]}>
-              <Ionicons name="checkmark-circle" size={22} color="#10B981" />
+            <View style={[styles.quickStatIconWrap, { backgroundColor: C.success + '12' }]}>
+              <Ionicons name="checkmark-circle" size={22} color={C.success} />
             </View>
             {totalTests > 0 ? (
               <Text style={[styles.quickStatValue, { color: C.foreground }]}>
@@ -187,7 +190,7 @@ export default function SectionHistory({
               <Ionicons name="trophy-outline" size={22} color={getTierColor(avgScore)} />
             </View>
             <Text style={[styles.quickStatValue, { color: getTierColor(avgScore) }]}>
-              {totalTests > 0 ? `${getBadgeTier(avgScore)} Tier` : '�'}
+              {totalTests > 0 ? `${getBadgeTier(avgScore)} Tier` : '—'}
             </Text>
             <Text style={[styles.quickStatLabel, { color: C.mutedForeground }]}>Badge Tier</Text>
           </View>
@@ -198,13 +201,14 @@ export default function SectionHistory({
       <View style={[styles.reviewSection, { borderBottomColor: C.border }]}>
         <Text style={[styles.sectionTitle, { color: C.foreground }]}>Detailed Review</Text>
         <View style={[styles.filterBar, { backgroundColor: C.muted, borderColor: C.border }]}>
-          {(['all', 'incorrect', 'flagged'] as const).map(f => (
+          {(['all', 'incorrect'] as const).map(f => (
             <TouchableOpacity key={f}
+              onPress={() => setFilter(f)}
               style={[styles.filterBtn, filter === f && { backgroundColor: C.card }]}>
               <Text style={[styles.filterText, {
-                color: filter === f ? C.foreground : f === 'incorrect' ? C.destructive : f === 'flagged' ? C.warning : C.mutedForeground,
+                color: filter === f ? C.foreground : f === 'incorrect' ? C.destructive : C.mutedForeground,
               }]}>
-                {f === 'all' ? 'All Items' : f === 'incorrect' ? `Incorrect` : 'Flagged'}
+                {f === 'all' ? 'All' : 'Incorrect'}
               </Text>
             </TouchableOpacity>
           ))}
@@ -212,9 +216,11 @@ export default function SectionHistory({
       </View>
 
       {/* Review Items */}
-      {testResults.slice(0, 3).map((result, idx) => {
-        const pct = Math.round((result.score / result.totalQuestions) * 100);
-        const isCorrectItem = pct >= 80;
+      {reviewResults.map((result) => {
+        const itemPct = pct(result.score, result.totalQuestions);
+        const isCorrectItem = itemPct >= 80;
+        const g = grade(itemPct);
+        const toneColor = { success: C.success, primary: C.primary, warning: C.warning, destructive: C.destructive }[g.tone];
         return (
           <View key={result.id} style={[styles.reviewItem, {
             backgroundColor: isCorrectItem ? C.card : C.destructive + '06',
@@ -222,9 +228,9 @@ export default function SectionHistory({
           }]}>
             <View style={styles.reviewContent}>
               <View style={[styles.reviewNum, {
-                backgroundColor: isCorrectItem ? '#10B981' + '12' : C.destructive + '12',
+                backgroundColor: isCorrectItem ? C.success + '12' : C.destructive + '12',
               }]}>
-                <Ionicons name={isCorrectItem ? 'checkmark' : 'close'} size={16} color={isCorrectItem ? '#10B981' : C.destructive} />
+                <Ionicons name={isCorrectItem ? 'checkmark' : 'close'} size={16} color={isCorrectItem ? C.success : C.destructive} />
               </View>
               <View style={{ flex: 1, gap: 4 }}>
                 <Text style={[styles.reviewQuestion, { color: C.foreground }]} numberOfLines={2}>
@@ -232,12 +238,12 @@ export default function SectionHistory({
                 </Text>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, flexWrap: 'wrap' }}>
                   <Text style={[styles.reviewBadge, {
-                    backgroundColor: getScoreColor(pct) + '18',
-                  }, styles.reviewBadgeText, { color: getScoreColor(pct) }]}>
-                    {pct}%
+                    backgroundColor: toneColor + '18',
+                  }, styles.reviewBadgeText, { color: toneColor }]}>
+                    {itemPct}%
                   </Text>
                   <Text style={[styles.reviewBadgeText, { color: C.mutedForeground }]}>
-                    {getGradeLabel(pct)}
+                    {g.label}
                   </Text>
                 </View>
               </View>
@@ -291,8 +297,8 @@ export default function SectionHistory({
             </View>
             {/* Table Rows */}
             {filteredResults.map((result) => {
-              const pct = Math.round((result.score / result.totalQuestions) * 100);
-              const scoreColor = getScoreColor(pct);
+              const rowPct = pct(result.score, result.totalQuestions);
+              const scoreColor = getScoreColor(rowPct);
               const isEditing = editingId === result.id;
               return (
                 <View key={result.id} style={[styles.tableRow, { borderBottomColor: C.border }]}>
@@ -305,7 +311,7 @@ export default function SectionHistory({
                           onChangeText={setEditName}
                           autoFocus
                         />
-                        <TouchableOpacity onPress={() => {
+                        <TouchableOpacity hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} onPress={() => {
                           if (editName.trim()) {
                             onRenameTest(result.id, editName.trim());
                             setEditingId(null);
@@ -313,7 +319,7 @@ export default function SectionHistory({
                         }}>
                           <Ionicons name="checkmark" size={16} color={C.primary} />
                         </TouchableOpacity>
-                        <TouchableOpacity onPress={() => setEditingId(null)}>
+                        <TouchableOpacity hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} onPress={() => setEditingId(null)}>
                           <Ionicons name="close" size={16} color={C.mutedForeground} />
                         </TouchableOpacity>
                       </View>
@@ -323,7 +329,7 @@ export default function SectionHistory({
                           {result.name}
                         </Text>
                         <Text style={[styles.testMeta, { color: C.mutedForeground }]}>
-                          {formatDate(result.date)} &middot; Q{result.totalQuestions}
+                          {formatDate(result.date)} · Q{result.totalQuestions}
                         </Text>
                       </>
                     )}
@@ -333,7 +339,7 @@ export default function SectionHistory({
                       backgroundColor: scoreColor + '12',
                       borderColor: scoreColor + '30',
                     }, styles.scoreBadgeText, { color: scoreColor }]}>
-                      {pct}%
+                      {rowPct}%
                     </Text>
                   </View>
                   <Text style={[styles.diffCell, { color: C.mutedForeground }, styles.cell]}>
@@ -342,21 +348,18 @@ export default function SectionHistory({
                   <View style={styles.actionsCell}>
                     {editingId !== result.id && (
                       <>
-                        <TouchableOpacity onPress={() => {
+                        <TouchableOpacity hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} onPress={() => {
                           setEditingId(result.id);
                           setEditName(result.name);
                         }} style={[styles.actionBtn, { borderColor: C.border }]}>
                           <Ionicons name="pencil-outline" size={14} color={C.mutedForeground} />
                         </TouchableOpacity>
-                        <TouchableOpacity onPress={() => onRetakeTest(result)}
+                        <TouchableOpacity hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} onPress={() => onRetakeTest(result)}
                           style={[styles.actionBtn, { backgroundColor: C.primary, marginHorizontal: Spacing.xs }]}>
                           <Ionicons name="refresh" size={14} color={C.primaryForeground} />
                         </TouchableOpacity>
-                        <TouchableOpacity onPress={() => {
-                          Alert.alert('Delete Test?', `Delete "${result.name}"?`, [
-                            { text: 'Cancel', style: 'cancel' },
-                            { text: 'Delete', style: 'destructive', onPress: () => onDeleteTest(result.id) },
-                          ]);
+                        <TouchableOpacity hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }} onPress={() => {
+                          confirmAction('Delete Test?', `Delete "${result.name}"?`, () => onDeleteTest(result.id), 'Delete');
                         }} style={[styles.actionBtn, { borderColor: C.border }]}>
                           <Ionicons name="trash-outline" size={14} color={C.mutedForeground} />
                         </TouchableOpacity>
@@ -382,7 +385,7 @@ const styles = StyleSheet.create({
   subtitle: { fontSize: 10, fontWeight: '700', letterSpacing: 0.5, marginTop: 2 },
   headerActions: { flexDirection: 'row', gap: Spacing.sm, flexShrink: 0 },
   headerBtn: {
-    flexDirection: 'row', alignItems: 'center',
+    flexDirection: 'row', alignItems: 'center', minHeight: 44,
     paddingVertical: Spacing.sm, paddingHorizontal: Spacing.md,
     borderRadius: BorderRadius.lg, borderWidth: 1,
   },

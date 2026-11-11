@@ -2,7 +2,7 @@
   "expo": {
     "name": "Axam",
     "slug": "exam-forge-mobile",
-    "version": "1.2.0",
+    "version": "1.4.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",

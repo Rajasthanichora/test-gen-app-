@@ -1,9 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, ScrollView, BackHandler } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Question } from '../lib/types';
 import { useTheme, Spacing, BorderRadius, FontSize } from '../lib/theme';
+import { callN8nWebhook, N8nMethod } from '../lib/n8n-request';
 import { addQuestionTag, removeQuestionTag, deleteMCQById } from '../lib/electrician-db';
+import { FlagColor, FLAG_COLORS, FLAG_META, normalizeFlag, isSettableFlag } from '../lib/utils';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const N8N_WEBHOOK_KEY = 'examforge_n8n_webhook_url';
@@ -12,7 +15,8 @@ const N8N_PARAMS_KEY = 'examforge_n8n_params';
 interface Props {
   questions: Question[];
   onComplete: (answers: Record<string, number>, timeTaken: number) => void;
-  bilingualData?: Record<string, { question_en: string; options_en: string[]; explanation_en: string }>;
+  /** EN question/explanation text only — EN options + answer live on Question (optionsEn/correctAnswerEn) */
+  bilingualData?: Record<string, { question_en: string; explanation_en: string }>;
   onQuestionDeleted?: (questionId: string) => void;
   // Optional tag handlers — defaults to electrician-db (backward compatible)
   onGetTags?: (questionId: string) => Promise<string[]>;
@@ -20,19 +24,44 @@ interface Props {
   onRemoveTag?: (questionId: string, tag: string) => Promise<string[]>;
   // Optional delete handler — defaults to electrician-db
   onDeleteQuestion?: (questionId: string) => Promise<boolean>;
+  // N8N delete: custom handler (per-subject config); false = skip n8n entirely (non-n8n banks)
+  onDeleteN8n?: (questionId: string, questionText: string) => Promise<boolean>;
+  n8nDelete?: boolean; // default true = global electrician webhook (backward compat)
+  // N8N flag push (per-subject config). Absent + n8nDelete!==false → global webhook, same as delete.
+  // questionText goes to n8n too — flag_question carries the full Hindi question, not a row id
+  // (n8n matches its rows by question text; local ids are meaningless there).
+  onFlagChange?: (questionId: string, flag: FlagColor, questionText: string) => Promise<boolean>;
 }
 
-export default function QuizInterface({ questions, onComplete, bilingualData, onQuestionDeleted, onGetTags, onAddTag, onRemoveTag, onDeleteQuestion }: Props) {
+function seedFlags(qs: Question[]): Record<string, FlagColor> {
+  const m: Record<string, FlagColor> = {};
+  for (const q of qs) m[q.id] = normalizeFlag(q.flag);
+  return m;
+}
+
+export default function QuizInterface({ questions, onComplete, bilingualData, onQuestionDeleted, onGetTags, onAddTag, onRemoveTag, onDeleteQuestion, onDeleteN8n, n8nDelete = true, onFlagChange }: Props) {
   const { colors: C, isDark } = useTheme();
-  const [currentIndex, setCurrentIndex] = useState(0);
+  // Punch-hole / status-bar clearance — with fullscreen mode ON the status bar is
+  // hidden but insets.top still reports the cutout, so the top bar starts below the camera.
+  const insets = useSafeAreaInsets();
+  // Current question is anchored by ID, never by index. A flag change rebuilds the
+  // flag-filtered list; with an index anchor that shift slid the NEXT question into
+  // the same slot (set-flag = silent skip) and left the old answer/feedback on screen.
+  const [currentId, setCurrentId] = useState<string | null>(() => questions[0]?.id ?? null);
   const [selectedAnswer, setSelectedAnswer] = useState<number | null>(null);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [showFeedback, setShowFeedback] = useState(false);
-  const [flaggedQuestions, setFlaggedQuestions] = useState<Set<string>>(new Set());
+  // Flag of every question in this test (optimistic — n8n push happens separately)
+  const [flags, setFlags] = useState<Record<string, FlagColor>>(() => seedFlags(questions));
   const [reviewedQuestions, setReviewedQuestions] = useState<Set<string>>(new Set());
-  const [importantIds, setImportantIds] = useState<Set<string>>(new Set());
   const [editTagIds, setEditTagIds] = useState<Set<string>>(new Set());
-  const [filterImportant, setFilterImportant] = useState(false);
+  // Which flag group is shown. null = no filter (all questions).
+  // Default container = Blue/Normal (only if the test has any blue questions).
+  const [flagFilter, setFlagFilter] = useState<FlagColor | null>(() =>
+    questions.some(q => normalizeFlag(q.flag) === 'blue') ? 'blue' : null);
+  const [showFlagPicker, setShowFlagPicker] = useState(false);
+  const [showFlagFilter, setShowFlagFilter] = useState(false);
+  const [flagUnsynced, setFlagUnsynced] = useState<Set<string>>(new Set());
   const [deleteStatus, setDeleteStatus] = useState<'idle' | 'sending' | 'done'>('idle');
   const [elapsedTime, setElapsedTime] = useState(0);
   const [showNav, setShowNav] = useState(false);
@@ -48,23 +77,45 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
     return () => clearInterval(interval);
   }, []);
 
-  // Load tags from DB on mount
+  // AI/manual quizzes (n8nDelete=false, no handlers) → memory-only tags.
+  // Never write foreign ids (q-1712-0) into the electrician tag store.
+  const persistTags = !!onGetTags || n8nDelete !== false;
+
+  // Flag for questions added mid-test (parent filtered the list) + edit tags from DB
   useEffect(() => {
+    setFlags(prev => {
+      let changed = false;
+      const next = { ...prev };
+      for (const q of questions) {
+        if (!(q.id in next)) { next[q.id] = normalizeFlag(q.flag); changed = true; }
+      }
+      return changed ? next : prev;
+    });
+    if (!persistTags) return;
+    let alive = true;
     (async () => {
       try {
         const getTags = onGetTags || (await import('../lib/electrician-db')).getQuestionTags;
-        const impSet = new Set<string>();
         const edSet = new Set<string>();
         for (const q of questions) {
           const tags = await getTags(q.id);
-          if (tags.includes('important')) impSet.add(q.id);
           if (tags.includes('edit')) edSet.add(q.id);
         }
-        setImportantIds(impSet);
-        setEditTagIds(edSet);
+        if (alive) setEditTagIds(edSet);
       } catch {}
     })();
-  }, []);
+    return () => { alive = false; };
+  }, [questions, onGetTags, persistTags]);
+
+  // Android back: close nav overlay instead of exiting the app
+  useEffect(() => {
+    if (!showNav) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setShowNav(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [showNav]);
 
   // N8N webhook helper for delete
   const sendN8NDelete = async (questionId: string): Promise<boolean> => {
@@ -88,77 +139,158 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
           }
         } catch {}
       }
-      // Custom param: user's number
-      let fullUrl = `${url}${url.includes('?') ? '&' : '?'}${encodeURIComponent(customParamName)}=${encodeURIComponent(customParamValue || questionId)}`;
-      // Default param: Hindi question text
-      fullUrl += `&${encodeURIComponent(defaultParamName)}=${encodeURIComponent(currentQuestion.question)}`;
-      console.log('[N8N Delete] Calling:', fullUrl);
-      const res = await fetch(fullUrl, { method: deleteMethod as any, headers: { Accept: 'application/json' } });
-      console.log('[N8N Delete] Status:', res.status);
-      return res.ok;
+      // Custom param: user's number (fallback = bare row id, matches edit flow);
+      // default param: Hindi question text. GET → query; POST → JSON body.
+      // 15s timeout — hung webhook must not leave the delete button stuck on "sending".
+      return await callN8nWebhook(url, {
+        [customParamName]: customParamValue || questionId.replace(/^ecq_/, ''),
+        [defaultParamName]: currentQuestion.question,
+      }, deleteMethod as N8nMethod);
     } catch (err) {
       console.warn('[N8N Delete] Error:', err);
       return false;
     }
   };
 
-  const filteredQuestions = filterImportant
-    ? questions.filter(q => importantIds.has(q.id))
-    : questions;
+  const flagOf = (qid: string, fallback?: FlagColor): FlagColor =>
+    flags[qid] ?? normalizeFlag(fallback);
+
+  // Display list = flag filter + a PIN on the visible question. Set-flag changes the
+  // current question's flag mid-test; without the pin the rebuild dropped it and the
+  // NEXT question slid into the same index (popup close = question skip, and the old
+  // answer/feedback rendered as if the new question had been answered).
+  const buildList = (filter: FlagColor | null, pinId: string | null): Question[] => {
+    const list = questions.filter(q => !filter || flagOf(q.id, q.flag) === filter);
+    if (!pinId) return list;
+    const pinPos = questions.findIndex(q => q.id === pinId);
+    if (pinPos < 0 || list.some(q => q.id === pinId)) return list;
+    let i = 0;
+    while (i < list.length && questions.findIndex(q => q.id === list[i].id) < pinPos) i++;
+    return [...list.slice(0, i), questions[pinPos], ...list.slice(i)];
+  };
+
+  const filteredQuestions = buildList(flagFilter, currentId);
+  const currentIndex = Math.max(0, filteredQuestions.findIndex(q => q.id === currentId));
+
+  // currentId can only vanish if the parent dropped the question (delete / new fetch) —
+  // the pin means flag changes can never trigger this. Clamp to the last known slot
+  // instead of jumping back to question 1.
+  const lastPos = useRef(0);
+  useEffect(() => {
+    if (filteredQuestions.length === 0) return;
+    const idx = filteredQuestions.findIndex(q => q.id === currentId);
+    if (idx >= 0) { lastPos.current = idx; return; }
+    const fallback = filteredQuestions[Math.min(lastPos.current, filteredQuestions.length - 1)];
+    setCurrentId(fallback.id);
+    const ans = answers[fallback.id];
+    setSelectedAnswer(ans ?? null);
+    setShowFeedback(ans !== undefined);
+  }, [filteredQuestions, currentId]);
 
   const currentQuestion = filteredQuestions[currentIndex];
+
+  // Every navigation goes through the ID: the filtered list may rebuild around us
+  // (pin released), so an index computed against the old list would skip a question.
+  const goTo = (target: Question | undefined) => {
+    if (!target) return;
+    setCurrentId(target.id);
+    const ans = answers[target.id];
+    setSelectedAnswer(ans ?? null);
+    setShowFeedback(ans !== undefined);
+  };
   const isLastQuestion = currentIndex === filteredQuestions.length - 1;
+  // Glow target for the DISPLAYED language. EN options are index-parallel to Hindi
+  // (shuffled together), so normally correctAnswerEn === correctAnswer; n8n's answer_en
+  // may name a different letter — glow follows the screen. Final score still grades
+  // against correctAnswer (see types.ts ceiling note).
+  const enOpts = currentQuestion?.optionsEn;
+  const showEnOptions = isEnglish && !!enOpts && enOpts.some(o => o && o.trim());
+  const correctIndex = showEnOptions && currentQuestion.correctAnswerEn !== undefined
+    ? currentQuestion.correctAnswerEn
+    : currentQuestion?.correctAnswer;
 
   const handleAnswer = (optionIndex: number) => {
     if (showFeedback) return;
     setSelectedAnswer(optionIndex);
     setShowFeedback(true);
     setAnswers(prev => ({ ...prev, [currentQuestion.id]: optionIndex }));
-    if (optionIndex === currentQuestion.correctAnswer) {} else {}
   };
 
   const handleNext = () => {
     if (isLastQuestion) {
       onComplete(answers, elapsedTime);
     } else {
-      const nextIdx = currentIndex + 1;
-      setCurrentIndex(nextIdx);
-      const nextAnswer = answers[filteredQuestions[nextIdx]?.id];
-      setSelectedAnswer(nextAnswer ?? null);
-      setShowFeedback(nextAnswer !== undefined);
+      goTo(filteredQuestions[currentIndex + 1]);
     }
   };
 
   const handlePrev = () => {
-    if (currentIndex > 0) {
-      const prevIdx = currentIndex - 1;
-      setCurrentIndex(prevIdx);
-      const prevAnswer = answers[filteredQuestions[prevIdx]?.id];
-      setSelectedAnswer(prevAnswer ?? null);
-      setShowFeedback(prevAnswer !== undefined);
+    if (currentIndex > 0) goTo(filteredQuestions[currentIndex - 1]);
+  };
+
+  // ─── Flag change: local first, then n8n (same pattern as edit/delete) ───
+  const sendN8NFlag = async (questionText: string, flag: FlagColor): Promise<boolean> => {
+    try {
+      const url = await AsyncStorage.getItem(N8N_WEBHOOK_KEY);
+      if (!url) return false;
+      const paramsJson = await AsyncStorage.getItem(N8N_PARAMS_KEY);
+      let customParamName = 'flag_question';
+      let defaultParamName = 'flag_data';
+      let flagMethod = 'GET';
+      if (paramsJson) {
+        try {
+          const params = JSON.parse(paramsJson);
+          const flagParam = params.find((p: any) => p.id === 'flag');
+          if (flagParam) {
+            if (flagParam.paramName) customParamName = flagParam.paramName;
+            if (flagParam.defaultParamName) defaultParamName = flagParam.defaultParamName;
+            if (flagParam.method) flagMethod = flagParam.method;
+          }
+        } catch {}
+      }
+      // Custom param = full Hindi question text — n8n matches rows by question, not by local id.
+      // GET → query; POST → JSON body (shared builder, 15s timeout).
+      return await callN8nWebhook(url, {
+        [customParamName]: questionText,
+        [defaultParamName]: flag,
+      }, flagMethod as N8nMethod);
+    } catch (err) {
+      console.warn('[N8N Flag] Error:', err);
+      return false;
     }
   };
 
-  const toggleFlag = async () => {
+  const applyFlag = async (flag: FlagColor) => {
+    setShowFlagPicker(false);
+    if (!isSettableFlag(flag)) return; // gray = bug marker, never selectable
     const qid = currentQuestion.id;
-    const wasImportant = importantIds.has(qid);
-    // Optimistic UI
-    setFlaggedQuestions(prev => {
-      const next = new Set(prev);
-      if (next.has(qid)) next.delete(qid); else next.add(qid);
-      return next;
-    });
-    setImportantIds(prev => {
-      const next = new Set(prev);
-      if (wasImportant) next.delete(qid); else next.add(qid);
-      return next;
-    });
+    const prevFlag = flagOf(qid, currentQuestion.flag);
+    if (prevFlag === flag) return;
+    // Optimistic: UI moves immediately, n8n catches up after
+    setFlags(prev => ({ ...prev, [qid]: flag }));
+    // Container (flagFilter) does NOT change on flag set, and the PIN on currentId
+    // keeps THIS question on screen even when its new flag leaves the filter.
+    // Picker must close only — never advance (advance = user complaint #1).
+    let ok = true;
     try {
-      const removeTag = onRemoveTag || removeQuestionTag;
-      const addTag = onAddTag || addQuestionTag;
-      if (wasImportant) await removeTag(qid, 'important');
-      else await addTag(qid, 'important');
-    } catch {}
+      if (onFlagChange) ok = await onFlagChange(qid, flag, currentQuestion.question); // parent saves DB + n8n
+      else {
+        // Default (electrician bank): persist to local DB first, then n8n —
+        // next test uses new flag without re-fetching
+        const mcqId = parseInt(qid.replace('ecq_', ''), 10);
+        if (!isNaN(mcqId)) {
+          const { updateMCQRow } = await import('../lib/electrician-db');
+          await updateMCQRow(mcqId, { flag } as any);
+        }
+        if (n8nDelete !== false) ok = await sendN8NFlag(currentQuestion.question, flag);
+      }
+    } catch { ok = false; }
+    // Keep the local change either way (edit/delete behave the same) — just flag the drift
+    setFlagUnsynced(prev => {
+      const next = new Set(prev);
+      if (ok) next.delete(qid); else next.add(qid);
+      return next;
+    });
   };
 
   const toggleReview = async () => {
@@ -175,6 +307,7 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
       return next;
     });
     try {
+      if (!persistTags) return; // memory-only (AI quiz) — no electrician DB writes
       const removeTag = onRemoveTag || removeQuestionTag;
       const addTag = onAddTag || addQuestionTag;
       if (wasEdit) await removeTag(qid, 'edit');
@@ -183,15 +316,26 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
   };
 
   const jumpTo = (index: number) => {
-    setCurrentIndex(index);
-    const ans = answers[filteredQuestions[index]?.id];
-    setSelectedAnswer(ans ?? null);
-    setShowFeedback(ans !== undefined);
+    goTo(filteredQuestions[index]);
     setShowNav(false);
   };
 
   const answeredCount = filteredQuestions.filter(q => answers[q.id] !== undefined).length;
   const unvisitedCount = filteredQuestions.length - answeredCount;
+  const filterActive = flagFilter !== null;
+  const flagCounts: Record<FlagColor, number> = { red: 0, blue: 0, green: 0, gray: 0 };
+  for (const q of questions) flagCounts[flagOf(q.id, q.flag)]++;
+  const curFlag: FlagColor = currentQuestion ? flagOf(currentQuestion.id, currentQuestion.flag) : 'gray';
+  const curFlagMeta = FLAG_META[curFlag];
+
+  // Single-select: one tap shows only that group, tap again clears back to all
+  const toggleFlagFilter = (f: FlagColor) => {
+    const next = flagFilter === f ? null : f;
+    setFlagFilter(next);
+    // Filter switch is an explicit "new container" → pin released, land on its first row
+    goTo(buildList(next, null)[0]);
+    setShowFlagFilter(false);
+  };
 
   const formatTime = (s: number) => {
     const h = Math.floor(s / 3600);
@@ -206,29 +350,29 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
       const isSelected = selectedAnswer === optionIndex;
       return {
         container: {
-          backgroundColor: isSelected ? (isDark ? '#10B981' + '12' : '#ECFDF5') : C.card,
-          borderColor: isSelected ? '#10B981' : C.border,
+          backgroundColor: isSelected ? C.success + '12' : C.card,
+          borderColor: isSelected ? C.success : C.border,
         },
-        letterBg: isSelected ? '#10B981' : C.muted,
-        letterText: isSelected ? '#FFFFFF' : C.mutedForeground,
+        letterBg: isSelected ? C.success : C.muted,
+        letterText: isSelected ? C.primaryForeground : C.mutedForeground,
         textColor: isSelected ? C.foreground : C.foreground,
         icon: null,
       };
     }
-    if (optionIndex === currentQuestion.correctAnswer) {
+    if (optionIndex === correctIndex) {
       return {
-        container: { backgroundColor: '#10B981' + '12', borderColor: '#10B981' },
-        letterBg: '#10B981',
-        letterText: '#FFFFFF',
+        container: { backgroundColor: C.success + '12', borderColor: C.success },
+        letterBg: C.success,
+        letterText: C.primaryForeground,
         textColor: C.foreground,
-        icon: { name: 'checkmark-circle' as const, color: '#10B981' },
+        icon: { name: 'checkmark-circle' as const, color: C.success },
       };
     }
-    if (selectedAnswer === optionIndex && optionIndex !== currentQuestion.correctAnswer) {
+    if (selectedAnswer === optionIndex && optionIndex !== correctIndex) {
       return {
         container: { backgroundColor: C.destructive + '12', borderColor: C.destructive },
         letterBg: C.destructive,
-        letterText: '#FFFFFF',
+        letterText: C.primaryForeground,
         textColor: C.foreground,
         icon: { name: 'close-circle' as const, color: C.destructive },
       };
@@ -242,20 +386,40 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
     };
   };
 
-  if (!currentQuestion) return null;
+  // ─── No question matches the flag filter (every flag chip off / all questions moved out) ───
+  if (!currentQuestion) {
+    return (
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: Spacing.md, padding: Spacing.xl, backgroundColor: C.background }}>
+        <Ionicons name="filter-outline" size={40} color={C.mutedForeground} />
+        <Text style={{ fontSize: FontSize.md, fontWeight: '700', color: C.foreground, textAlign: 'center' }}>No questions here</Text>
+        <Text style={{ fontSize: FontSize.sm, color: C.mutedForeground, textAlign: 'center' }}>
+          No question in this test matches the selected flags.
+        </Text>
+        <TouchableOpacity
+          style={[styles.prevBtn, { borderColor: C.primary + '50', backgroundColor: C.primary + '10', paddingHorizontal: Spacing.lg }]}
+          onPress={() => setFlagFilter(null)}
+        >
+          <Ionicons name="refresh" size={15} color={C.primary} />
+          <Text style={[styles.prevBtnText, { color: C.primary }]}>  Show all flags</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   // ─── Language helpers ───
+  // EN options ride inside the Question (index-parallel to Hindi, shuffled together),
+  // so the glow always marks the SAME slot the Hindi answer sits in.
   const bi = bilingualData?.[currentQuestion.id];
   const displayQuestion = isEnglish && bi ? bi.question_en : currentQuestion.question;
-  const displayOptions = isEnglish && bi ? bi.options_en : currentQuestion.options;
+  const displayOptions = showEnOptions && enOpts ? enOpts : currentQuestion.options;
   const displayExplanation = isEnglish && bi ? bi.explanation_en : currentQuestion.explanation;
 
   return (
     <View style={{ flex: 1 }}>
       {/* Top Bar */}
-      <View style={[styles.topBar, { backgroundColor: isDark ? C.card + 'CC' : C.card + 'CC', borderBottomColor: C.border }]}>
+      <View style={[styles.topBar, { backgroundColor: isDark ? C.card + 'CC' : C.card + 'CC', borderBottomColor: C.border, paddingTop: insets.top + Spacing.xs }]}>
         <View style={styles.topBarLeft}>
-          <View style={[styles.qBadge, { backgroundColor: isDark ? '#312E81' + '20' : '#EEF2FF', borderColor: isDark ? C.primary + '30' : '#C7D2FE' }]}>
+          <View style={[styles.qBadge, { backgroundColor: isDark ? C.primary + '20' : C.primary + '15', borderColor: isDark ? C.primary + '30' : C.primary + '40' }]}>
             <Text style={[styles.qBadgeText, { color: C.primary }]}>Que. {currentIndex + 1} of {filteredQuestions.length}</Text>
           </View>
         </View>
@@ -265,24 +429,19 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
             <Ionicons name="time-outline" size={13} color={C.primary} />
             <Text style={[styles.timerText, { color: C.foreground }]}>{formatTime(elapsedTime)}</Text>
           </View>
-          {/* Filter important */}
+          {/* Flag filter — pick which flag groups run in this test */}
           <TouchableOpacity
-            style={[styles.gridFab, { backgroundColor: filterImportant ? '#F43F5E18' : C.muted, borderColor: filterImportant ? '#F43F5E' : C.border }]}
-            onPress={() => {
-              setFilterImportant(prev => !prev);
-              setCurrentIndex(0);
-              const firstQ = filterImportant ? questions[0] : (importantIds.size > 0 ? questions.find(q => importantIds.has(q.id)) : questions[0]);
-              if (firstQ) {
-                setSelectedAnswer(answers[firstQ.id] ?? null);
-                setShowFeedback(answers[firstQ.id] !== undefined);
-              }
-            }}>
-            <Ionicons name={filterImportant ? 'filter' : 'filter-outline'} size={15}
-              color={filterImportant ? '#F43F5E' : C.mutedForeground} />
+            style={[styles.gridFab, { backgroundColor: filterActive ? C.primary + '18' : C.muted, borderColor: filterActive ? C.primary : C.border }]}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            onPress={() => setShowFlagFilter(true)}
+            accessibilityLabel={filterActive ? `Showing only ${FLAG_META[flagFilter].label}` : 'Filter by flag'}>
+            <Ionicons name={filterActive ? 'filter' : 'filter-outline'} size={15}
+              color={filterActive ? C.primary : C.mutedForeground} />
           </TouchableOpacity>
           {/* Language toggle */}
           {bilingualData && (
             <TouchableOpacity style={[styles.gridFab, { backgroundColor: isEnglish ? C.primary + '18' : C.muted, borderColor: isEnglish ? C.primary : C.border }]}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
               onPress={() => setIsEnglish(!isEnglish)}>
               <Text style={{ fontSize: 10, fontWeight: '800', color: isEnglish ? C.primary : C.mutedForeground }}>
                 {isEnglish ? 'EN' : 'HI'}
@@ -291,14 +450,16 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
           )}
           {/* Navigation Hub */}
           <TouchableOpacity style={[styles.gridFab, { backgroundColor: C.muted, borderColor: C.border }]}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             onPress={() => setShowNav(!showNav)}>
             <Ionicons name="grid-outline" size={17} color={C.primary} />
           </TouchableOpacity>
           {/* Review / Edit toggle */}
-          <TouchableOpacity style={[styles.gridFab, { backgroundColor: editTagIds.has(currentQuestion.id) ? '#F59E0B18' : C.muted, borderColor: editTagIds.has(currentQuestion.id) ? '#F59E0B' : C.border }]}
+          <TouchableOpacity style={[styles.gridFab, { backgroundColor: editTagIds.has(currentQuestion.id) ? C.warning + '18' : C.muted, borderColor: editTagIds.has(currentQuestion.id) ? C.warning : C.border }]}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             onPress={toggleReview}>
             <Ionicons name={editTagIds.has(currentQuestion.id) ? 'pencil' : 'pencil-outline'} size={15}
-              color={editTagIds.has(currentQuestion.id) ? '#F59E0B' : C.mutedForeground} />
+              color={editTagIds.has(currentQuestion.id) ? C.warning : C.mutedForeground} />
           </TouchableOpacity>
         </View>
       </View>
@@ -306,7 +467,7 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
       <ScrollView ref={scrollRef} style={{ flex: 1 }} contentContainerStyle={{ padding: Spacing.md, gap: Spacing.md, paddingBottom: 40 }} scrollEnabled={!showNav}>
         {/* Question */}
         <View>
-          <Text style={[styles.questionText, { color: isDark ? C.foreground : '#0F172A' }]}>
+          <Text style={[styles.questionText, { color: C.foreground }]}>
             {displayQuestion}
           </Text>
         </View>
@@ -319,7 +480,7 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
               <TouchableOpacity
                 key={index}
                 style={[styles.option, opt.container, opt.icon && { position: 'relative' } as any,
-                  showFeedback && index === currentQuestion.correctAnswer && { borderWidth: 2 },
+                  showFeedback && index === correctIndex && { borderWidth: 2 },
                 ]}
                 onPress={() => handleAnswer(index)}
                 disabled={showFeedback}
@@ -343,14 +504,14 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
 
         {/* Explanation */}
         {showFeedback && displayExplanation && (
-          <View style={[styles.explanationCard, { backgroundColor: isDark ? C.background : '#F8FAFC', borderColor: isDark ? C.border : '#E2E8F0' }]}>
-            <View style={[styles.explanationAccent, { backgroundColor: '#10B981' }]} />
+          <View style={[styles.explanationCard, { backgroundColor: C.background, borderColor: C.border }]}>
+            <View style={[styles.explanationAccent, { backgroundColor: C.success }]} />
             <View style={styles.explanationContent}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, marginBottom: Spacing.sm }}>
                 <Ionicons name="bulb-outline" size={16} color={C.primary} />
-                <Text style={[styles.explanationTitle, { color: isDark ? C.foreground : '#0F172A' }]}>Key Takeaway</Text>
+                <Text style={[styles.explanationTitle, { color: C.foreground }]}>Key Takeaway</Text>
               </View>
-              <Text style={[styles.explanationText, { color: isDark ? C.mutedForeground : '#475569' }]}>
+              <Text style={[styles.explanationText, { color: C.mutedForeground }]}>
                 {displayExplanation}
               </Text>
             </View>
@@ -373,19 +534,27 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
           {/* Delete question from DB + N8N webhook */}
           <TouchableOpacity
             style={[styles.iconActionBtn, {
-              backgroundColor: deleteStatus === 'done' ? '#10B98118' : C.muted,
-              borderColor: deleteStatus === 'done' ? '#10B981' : deleteStatus === 'sending' ? '#F59E0B' : C.border,
+              backgroundColor: deleteStatus === 'done' ? C.success + '18' : C.muted,
+              borderColor: deleteStatus === 'done' ? C.success : deleteStatus === 'sending' ? C.warning : C.border,
             }]}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             onPress={async () => {
               if (deleteStatus !== 'idle') return;
               setDeleteStatus('sending');
               const qid = currentQuestion.id;
               const mcqId = parseInt(qid.replace('ecq_', ''), 10);
               const remaining = filteredQuestions.filter(q => q.id !== qid);
-              setAnswers(prev => { const n = { ...prev }; delete n[qid]; return n; });
-              const ok = await sendN8NDelete(qid);
+              // n8n delete: skip (non-n8n bank) → per-subject handler → global electrician webhook
+              const ok = n8nDelete === false
+                ? true
+                : onDeleteN8n
+                  ? await onDeleteN8n(qid, currentQuestion.question)
+                  : await sendN8NDelete(qid);
               setDeleteStatus(ok ? 'done' : 'idle');
               if (ok) {
+                // Drop the answer only after the delete actually succeeded —
+                // deleting first scored the question wrong when the webhook failed
+                setAnswers(prev => { const n = { ...prev }; delete n[qid]; return n; });
                 // Delete from DB — use custom handler or default electrician-db
                 if (onDeleteQuestion) {
                   onDeleteQuestion(qid).catch(() => {});
@@ -393,37 +562,43 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
                   deleteMCQById(mcqId).catch(() => {});
                 }
                 if (onQuestionDeleted) onQuestionDeleted(qid);
+                const remainingAnswers: Record<string, number> = { ...answers };
+                delete remainingAnswers[qid];
                 setTimeout(() => {
-                  if (remaining.length === 0) { onComplete(answers, elapsedTime); return; }
+                  if (remaining.length === 0) { onComplete(remainingAnswers, elapsedTime); return; }
                   const newIdx = Math.min(currentIndex, remaining.length - 1);
-                  setCurrentIndex(newIdx);
-                  const nextQ = remaining[newIdx];
-                  setSelectedAnswer(answers[nextQ?.id] ?? null);
-                  setShowFeedback(answers[nextQ?.id] !== undefined);
+                  goTo(remaining[newIdx]);
                   setDeleteStatus('idle');
                 }, 600);
               }
             }}
           >
             {deleteStatus === 'sending' ? (
-              <Ionicons name="sync" size={16} color="#F59E0B" />
+              <Ionicons name="sync" size={16} color={C.warning} />
             ) : deleteStatus === 'done' ? (
-              <Ionicons name="checkmark" size={16} color="#10B981" />
+              <Ionicons name="checkmark" size={16} color={C.success} />
             ) : (
               <Ionicons name="trash-outline" size={16} color={C.destructive} />
             )}
           </TouchableOpacity>
 
-          {/* Flag / Important */}
+          {/* Flag — tap opens the red / blue / green picker */}
           <TouchableOpacity
-            style={[styles.iconActionBtn, { backgroundColor: importantIds.has(currentQuestion.id) ? C.warning + '18' : C.muted, borderColor: importantIds.has(currentQuestion.id) ? C.warning : C.border }]}
-            onPress={toggleFlag}
+            style={[styles.iconActionBtn, {
+              backgroundColor: curFlagMeta.hex + '18',
+              borderColor: flagUnsynced.has(currentQuestion.id) ? C.warning : curFlagMeta.hex,
+              borderStyle: flagUnsynced.has(currentQuestion.id) ? 'dashed' : 'solid',
+            }]}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            onPress={() => setShowFlagPicker(true)}
+            accessibilityLabel={`Flag: ${curFlagMeta.label}`}
           >
-            <Ionicons
-              name={importantIds.has(currentQuestion.id) ? "flag" : "flag-outline"}
-              size={16}
-              color={importantIds.has(currentQuestion.id) ? C.warning : C.mutedForeground}
-            />
+            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              <Ionicons name="flag" size={16} color={curFlagMeta.hex} />
+              {flagUnsynced.has(currentQuestion.id) && (
+                <Ionicons name="warning" size={9} color={C.warning} style={{ marginLeft: 1 }} />
+              )}
+            </View>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -442,7 +617,7 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
         <View style={[styles.statusPanel, { backgroundColor: C.card, borderColor: C.border }]}>
           <View style={styles.statusRow}>
             <View style={styles.statusItem}>
-              <View style={[styles.statusDot, { backgroundColor: '#10B981' }]} />
+              <View style={[styles.statusDot, { backgroundColor: C.success }]} />
               <Text style={[styles.statusLabel, { color: C.mutedForeground }]}>Answered ({answeredCount})</Text>
             </View>
             <View style={styles.statusItem}>
@@ -450,11 +625,25 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
               <Text style={[styles.statusLabel, { color: C.mutedForeground }]}>Current ({currentIndex + 1})</Text>
             </View>
             <View style={styles.statusItem}>
-              <View style={[styles.statusDot, { backgroundColor: C.warning }]} />
-              <Text style={[styles.statusLabel, { color: C.mutedForeground }]}>Important ({importantIds.size})</Text>
+              <View style={[styles.statusDot, { backgroundColor: FLAG_META.red.hex }]} />
+              <Text style={[styles.statusLabel, { color: C.mutedForeground }]}>{flagCounts.red}</Text>
             </View>
             <View style={styles.statusItem}>
-              <View style={[styles.statusDot, { backgroundColor: '#F59E0B' }]} />
+              <View style={[styles.statusDot, { backgroundColor: FLAG_META.blue.hex }]} />
+              <Text style={[styles.statusLabel, { color: C.mutedForeground }]}>{flagCounts.blue}</Text>
+            </View>
+            <View style={styles.statusItem}>
+              <View style={[styles.statusDot, { backgroundColor: FLAG_META.green.hex }]} />
+              <Text style={[styles.statusLabel, { color: C.mutedForeground }]}>{flagCounts.green}</Text>
+            </View>
+            {flagCounts.gray > 0 && (
+              <View style={styles.statusItem}>
+                <View style={[styles.statusDot, { backgroundColor: FLAG_META.gray.hex }]} />
+                <Text style={[styles.statusLabel, { color: C.mutedForeground }]}>{flagCounts.gray}</Text>
+              </View>
+            )}
+            <View style={styles.statusItem}>
+              <View style={[styles.statusDot, { backgroundColor: C.warning }]} />
               <Text style={[styles.statusLabel, { color: C.mutedForeground }]}>Edited ({editTagIds.size})</Text>
             </View>
             <View style={styles.statusItem}>
@@ -471,7 +660,8 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
           <View style={[styles.navPanel, { backgroundColor: C.card, borderColor: C.border }]}>
             <View style={styles.navPanelHeader}>
               <Text style={{ fontSize: FontSize.lg, fontWeight: '700', color: C.foreground }}>Navigation Hub</Text>
-              <TouchableOpacity onPress={() => setShowNav(false)} style={{ padding: Spacing.xs }}>
+              <TouchableOpacity onPress={() => setShowNav(false)} style={{ padding: Spacing.xs }}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
                 <Ionicons name="close" size={22} color={C.mutedForeground} />
               </TouchableOpacity>
             </View>
@@ -479,22 +669,24 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
             <ScrollView ref={navGridRef} style={{ maxHeight: 300 }} contentContainerStyle={styles.navGrid} nestedScrollEnabled>
               {filteredQuestions.map((q, i) => {
                 const isAnswered = answers[q.id] !== undefined;
-                const isImportant = importantIds.has(q.id);
+                const f = flagOf(q.id, q.flag);
+                const isFlagged = f !== 'gray';
                 const isCurrent = i === currentIndex;
 
                 let itemStyle: any = {};
 
                 if (isCurrent) {
-                  itemStyle = { backgroundColor: isDark ? '#312E81' + '25' : '#EEF2FF', borderWidth: 2, borderColor: C.primary };
+                  itemStyle = { backgroundColor: isDark ? C.primary + '25' : C.primary + '15', borderWidth: 2, borderColor: C.primary };
                 } else if (isAnswered) {
                   itemStyle = { backgroundColor: C.primary };
-                } else if (isImportant) {
-                  itemStyle = { backgroundColor: isDark ? '#78350F' + '25' : '#FFFBEB', borderWidth: 1, borderColor: C.warning + '40' };
+                } else if (isFlagged) {
+                  const hex = FLAG_META[f].hex;
+                  itemStyle = { backgroundColor: hex + '25', borderWidth: 1, borderColor: hex + '60' };
                 } else {
                   itemStyle = { backgroundColor: C.background, borderWidth: 1, borderColor: C.border };
                 }
 
-                const textColor = isAnswered && !isCurrent ? '#FFFFFF' : isCurrent ? C.primary : isImportant ? C.warning : C.mutedForeground;
+                const textColor = isAnswered && !isCurrent ? C.primaryForeground : isCurrent ? C.primary : isFlagged ? FLAG_META[f].hex : C.mutedForeground;
 
                 return (
                   <TouchableOpacity
@@ -505,8 +697,9 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
                     <Text style={{ fontSize: 12, fontWeight: '600', color: textColor }}>
                       {i + 1}
                     </Text>
-                    {isImportant && !isAnswered && (
-                      <View style={[styles.navFlagDot, { backgroundColor: C.warning }]} />
+                    {/* Flag dot sits on answered cells too — answered colour would hide it */}
+                    {isFlagged && (
+                      <View style={[styles.navFlagDot, { backgroundColor: FLAG_META[f].hex }]} />
                     )}
                   </TouchableOpacity>
                 );
@@ -525,8 +718,16 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
                   <Text style={{ fontSize: 11, fontWeight: '500', color: C.foreground }}>Current</Text>
                 </View>
                 <View style={styles.legendItem}>
-                  <View style={[styles.legendDot, { backgroundColor: C.warning }]} />
-                  <Text style={{ fontSize: 11, fontWeight: '500', color: C.foreground }}>Important</Text>
+                  <View style={[styles.legendDot, { backgroundColor: FLAG_META.red.hex }]} />
+                  <Text style={{ fontSize: 11, fontWeight: '500', color: C.foreground }}>Red</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendDot, { backgroundColor: FLAG_META.blue.hex }]} />
+                  <Text style={{ fontSize: 11, fontWeight: '500', color: C.foreground }}>Blue</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendDot, { backgroundColor: FLAG_META.green.hex }]} />
+                  <Text style={{ fontSize: 11, fontWeight: '500', color: C.foreground }}>Green</Text>
                 </View>
                 <View style={styles.legendItem}>
                   <View style={[styles.legendDot, { backgroundColor: C.background, borderWidth: 1, borderColor: C.border }]} />
@@ -534,6 +735,136 @@ export default function QuizInterface({ questions, onComplete, bilingualData, on
                 </View>
               </View>
             </View>
+          </View>
+        </View>
+      )}
+
+      {/* ─── Flag picker: red / blue / green for THIS question ─── */}
+      {showFlagPicker && (
+        <View style={[styles.sheetOverlay, { backgroundColor: 'rgba(0,0,0,0.6)' }]}>
+          <View style={[styles.sheet, { backgroundColor: C.card, borderColor: C.border }]}>
+            <View style={styles.sheetHeader}>
+              <View>
+                <Text style={{ fontSize: FontSize.md, fontWeight: '700', color: C.foreground }}>Set Flag</Text>
+                <Text style={{ fontSize: FontSize.xs, color: C.mutedForeground }} numberOfLines={1}>
+                  {currentQuestion ? `Question ${currentIndex + 1}` : ''}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setShowFlagPicker(false)} style={{ padding: Spacing.xs }}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                <Ionicons name="close" size={22} color={C.mutedForeground} />
+              </TouchableOpacity>
+            </View>
+
+            {(['red', 'blue', 'green'] as const).map(f => {
+              const meta = FLAG_META[f];
+              const active = curFlag === f;
+              return (
+                <TouchableOpacity
+                  key={f}
+                  style={[styles.flagOption, {
+                    backgroundColor: meta.hex + (active ? '22' : '0D'),
+                    borderColor: active ? meta.hex : C.border,
+                    borderWidth: active ? 2 : 1,
+                  }]}
+                  onPress={() => applyFlag(f)}
+                  activeOpacity={0.75}
+                >
+                  <View style={[styles.flagSwatch, { backgroundColor: meta.hex }]}>
+                    <Ionicons name="flag" size={16} color="#FFF" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: FontSize.sm, fontWeight: '700', color: C.foreground }}>
+                      {f === 'red' ? '🔴 ' : f === 'blue' ? '🔵 ' : '🟢 '}{meta.label}
+                    </Text>
+                    <Text style={{ fontSize: FontSize.xs, color: C.mutedForeground }}>{meta.desc}</Text>
+                  </View>
+                  {active && <Ionicons name="checkmark-circle" size={20} color={meta.hex} />}
+                </TouchableOpacity>
+              );
+            })}
+
+            <View style={[styles.flagNote, { backgroundColor: C.muted + '30', borderColor: C.border }]}>
+              <Ionicons name="cloud-upload-outline" size={13} color={C.mutedForeground} />
+              <Text style={{ fontSize: FontSize.xs, color: C.mutedForeground, flex: 1 }}>
+                Sent to n8n as the new flag — next fetch returns this question already flagged.
+              </Text>
+            </View>
+            {curFlag === 'gray' && (
+              <View style={[styles.flagNote, { backgroundColor: C.warning + '15', borderColor: C.warning + '40' }]}>
+                <Ionicons name="warning" size={13} color={C.warning} />
+                <Text style={{ fontSize: FontSize.xs, color: C.warning, flex: 1 }}>
+                  This question had NO flag — n8n returned an empty value (bug in the workflow).
+                </Text>
+              </View>
+            )}
+          </View>
+        </View>
+      )}
+
+      {/* ─── Flag filter: which flag groups run in this test ─── */}
+      {showFlagFilter && (
+        <View style={[styles.sheetOverlay, { backgroundColor: 'rgba(0,0,0,0.6)' }]}>
+          <View style={[styles.sheet, { backgroundColor: C.card, borderColor: C.border }]}>
+            <View style={styles.sheetHeader}>
+              <View>
+                <Text style={{ fontSize: FontSize.md, fontWeight: '700', color: C.foreground }}>Show Flags</Text>
+                <Text style={{ fontSize: FontSize.xs, color: C.mutedForeground }}>
+                  {flagFilter ? `${FLAG_META[flagFilter].label} only · ` : 'All questions · '}{filteredQuestions.length} question{filteredQuestions.length === 1 ? '' : 's'}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setShowFlagFilter(false)} style={{ padding: Spacing.xs }}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                <Ionicons name="close" size={22} color={C.mutedForeground} />
+              </TouchableOpacity>
+            </View>
+
+            {FLAG_COLORS.map(f => {
+              const meta = FLAG_META[f];
+              const active = flagFilter === f;
+              return (
+                <TouchableOpacity
+                  key={f}
+                  style={[styles.flagOption, {
+                    backgroundColor: active ? meta.hex + '1A' : C.background,
+                    borderColor: active ? meta.hex : C.border,
+                  }]}
+                  onPress={() => toggleFlagFilter(f)}
+                  activeOpacity={0.75}
+                >
+                  <View style={[styles.flagSwatch, { backgroundColor: active ? meta.hex : C.muted }]}>
+                    <Ionicons name={f === 'gray' ? 'help-circle-outline' : 'flag'} size={16} color={active ? '#FFF' : C.mutedForeground} />
+                  </View>
+                  <Text style={{ flex: 1, fontSize: FontSize.sm, fontWeight: '700', color: active ? C.foreground : C.mutedForeground }}>
+                    {meta.label}{f === 'gray' ? ' (bug)' : ''}
+                  </Text>
+                  <Text style={{ fontSize: FontSize.sm, fontWeight: '800', color: active ? meta.hex : C.mutedForeground }}>
+                    {flagCounts[f]}
+                  </Text>
+                  <Ionicons name={active ? 'radio-button-on' : 'radio-button-off'} size={18}
+                    color={active ? meta.hex : C.mutedForeground} />
+                </TouchableOpacity>
+              );
+            })}
+
+            {flagFilter && (
+              <TouchableOpacity
+                style={[styles.flagOption, { backgroundColor: C.muted + '30', borderColor: C.border }]}
+                onPress={() => toggleFlagFilter(flagFilter)}
+                activeOpacity={0.75}
+              >
+                <View style={[styles.flagSwatch, { backgroundColor: C.muted }]}>
+                  <Ionicons name="apps-outline" size={16} color={C.mutedForeground} />
+                </View>
+                <Text style={{ flex: 1, fontSize: FontSize.sm, fontWeight: '700', color: C.foreground }}>
+                  Show All
+                </Text>
+                <Text style={{ fontSize: FontSize.sm, fontWeight: '800', color: C.mutedForeground }}>
+                  {questions.length}
+                </Text>
+                <Ionicons name="radio-button-off" size={18} color={C.mutedForeground} />
+              </TouchableOpacity>
+            )}
           </View>
         </View>
       )}
@@ -601,10 +932,10 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.lg, borderWidth: 1,
     paddingVertical: Spacing.sm, paddingHorizontal: Spacing.sm, marginTop: Spacing.sm,
   },
-  statusRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md },
-  statusItem: { flexDirection: 'row', alignItems: 'center', gap: 3, flexShrink: 1 },
-  statusDot: { width: 8, height: 8, borderRadius: 3, flexShrink: 0 },
-  statusLabel: { fontSize: 10, fontWeight: '500', flexShrink: 1 },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, flexWrap: 'wrap', rowGap: 6 },
+  statusItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  statusDot: { width: 8, height: 8, borderRadius: 4, flexShrink: 0 },
+  statusLabel: { fontSize: 11, fontWeight: '600' },
   navOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, justifyContent: 'center', alignItems: 'center', zIndex: 100, elevation: 100 },
   navPanel: {
     borderRadius: BorderRadius.xl, padding: Spacing.md, paddingVertical: Spacing.lg,
@@ -618,4 +949,29 @@ const styles = StyleSheet.create({
   legendGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.md },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: Spacing.xs },
   legendDot: { width: 12, height: 12, borderRadius: 4 },
+  sheetOverlay: {
+    position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+    justifyContent: 'center', alignItems: 'center', zIndex: 200, elevation: 200,
+    padding: Spacing.xl,
+  },
+  sheet: {
+    width: '100%', maxWidth: 360, borderRadius: BorderRadius.xl, borderWidth: 1,
+    padding: Spacing.lg, gap: Spacing.sm,
+  },
+  sheetHeader: {
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start',
+    marginBottom: Spacing.xs,
+  },
+  flagOption: {
+    flexDirection: 'row', alignItems: 'center', gap: Spacing.md,
+    padding: Spacing.md, borderRadius: BorderRadius.lg, borderWidth: 1,
+  },
+  flagSwatch: {
+    width: 34, height: 34, borderRadius: BorderRadius.sm,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  flagNote: {
+    flexDirection: 'row', alignItems: 'flex-start', gap: Spacing.sm,
+    padding: Spacing.sm, borderRadius: BorderRadius.md, borderWidth: 1, marginTop: Spacing.xs,
+  },
 });
